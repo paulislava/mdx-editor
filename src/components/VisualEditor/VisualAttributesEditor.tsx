@@ -243,6 +243,7 @@ export function VisualAttributesEditor({
     };
     const Select = controls?.select ?? AttributeSelect;
     const Add = controls?.add ?? AddAttribute;
+    const Tooltip = controls?.tooltip ?? ActionTooltip;
     const [applying, setApplying] = useState(false);
     const draftId = useId();
     const displayed = [
@@ -294,12 +295,10 @@ export function VisualAttributesEditor({
 
             const additions = chosenFields.flatMap((name) => {
                 const raw = Object.prototype.hasOwnProperty.call(rawEdits, name)
-                    ? rawEdits[name].trim()
-                    : jsonValues.get(name);
+                    ? rawEdits[name]
+                    : jsonValues.get(name) ?? '';
 
-                return raw && !currentFields.some((field) => field.name === name && field.present)
-                    ? [{ name, raw }]
-                    : [];
+                return currentFields.some((field) => field.name === name && field.present) ? [] : [{ name, raw }];
             });
             current = await insertRawAttributes(current, additions);
         } catch (failure) {
@@ -543,7 +542,7 @@ export function VisualAttributesEditor({
                                                     ? rawEdits[field.name]
                                                     : field.raw ?? ''
                                             }
-                                            placeholder={field.present ? undefined : '"текст" или {выражение}'}
+                                            placeholder={field.present ? undefined : 'Текст, {выражение} или пусто'}
                                             disabled={applying}
                                             language={language}
                                             onChange={(next) => {
@@ -559,7 +558,7 @@ export function VisualAttributesEditor({
                                 )}
                                 <div className="mdx-attribute-actions">
                                     {control && !field.complex && (
-                                        <ActionTooltip text={toggleLabel}>
+                                        <Tooltip text={toggleLabel}>
                                             <button
                                                 type="button"
                                                 aria-label={toggleLabel}
@@ -569,9 +568,9 @@ export function VisualAttributesEditor({
                                             >
                                                 <ActionIcon name={showRaw ? 'attributes' : 'code'} />
                                             </button>
-                                        </ActionTooltip>
+                                        </Tooltip>
                                     )}
-                                    <ActionTooltip text={`Удалить: ${label}`}>
+                                    <Tooltip text={`Удалить: ${label}`}>
                                         <button
                                             type="button"
                                             aria-label={`Удалить: ${label}`}
@@ -580,7 +579,7 @@ export function VisualAttributesEditor({
                                         >
                                             <ActionIcon name="remove" />
                                         </button>
-                                    </ActionTooltip>
+                                    </Tooltip>
                                 </div>
                             </div>
                         );
@@ -608,17 +607,17 @@ export function VisualAttributesEditor({
                     basicSetup={{ lineNumbers: false, foldGutter: false, highlightActiveLine: false }}
                 />
             </Draft>
-            <ActionTooltip text="Применить атрибуты">
+            <Tooltip text="Применить атрибуты">
                 <button type="button" aria-label="Применить атрибуты" disabled={applying} onClick={apply}>
                     <ActionIcon name="check" />
                 </button>
-            </ActionTooltip>
+            </Tooltip>
             {!controls?.dialog && (
-                <ActionTooltip text="Закрыть атрибуты">
+                <Tooltip text="Закрыть атрибуты">
                     <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={onClose}>
                         <ActionIcon name="close" />
                     </button>
-                </ActionTooltip>
+                </Tooltip>
             )}
             {error && <span role="alert">{error}</span>}
         </LinkControls>

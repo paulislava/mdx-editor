@@ -3,7 +3,7 @@ import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
 import { closeHistory } from '@tiptap/pm/history';
 import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state';
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model';
 import type { Extension } from '@codemirror/state';
 
 import { ActionTooltip } from '../Editor/ActionTooltip';
@@ -98,6 +98,16 @@ function componentOpening(node: ProseMirrorNode) {
     }
 
     return undefined;
+}
+
+function adjacentComponent(cursor: ResolvedPos, backward: boolean): number | undefined {
+    const node = backward ? cursor.nodeBefore : cursor.nodeAfter;
+
+    if (node) return componentOpening(node) ? cursor.pos - (backward ? node.nodeSize : 0) : undefined;
+
+    if (!cursor.depth || componentOpening(cursor.parent)) return undefined;
+
+    return adjacentComponent(cursor.doc.resolve(backward ? cursor.before() : cursor.after()), backward);
 }
 
 function removeCardLabel({ selection }: EditorState) {
@@ -553,6 +563,50 @@ function VisualDocument({
 
                         return true;
                     },
+                },
+                handleKeyDown: (view, event) => {
+                    if (
+                        !view.editable ||
+                        event.isComposing ||
+                        event.altKey ||
+                        event.ctrlKey ||
+                        event.metaKey ||
+                        event.shiftKey ||
+                        !['Backspace', 'Delete'].includes(event.key)
+                    ) {
+                        return false;
+                    }
+                    const { selection, doc } = view.state;
+                    const transaction = view.state.tr;
+
+                    if (selection instanceof NodeSelection && componentOpening(selection.node)) {
+                        if (event.repeat) return true;
+                        const id = selection.node.attrs.sourceId;
+
+                        if (typeof id !== 'number') return false;
+                        transaction.deleteSelection();
+                        try {
+                            session.acceptComponentRemoval(id, transaction.doc.toJSON());
+                            view.dispatch(closeHistory(transaction));
+                        } catch {
+                            setError('Эту правку нельзя сохранить в визуальном режиме. Повторите её в режиме кода.');
+                        }
+
+                        return true;
+                    }
+
+                    if (!selection.empty) return false;
+                    const position = adjacentComponent(selection.$head, event.key === 'Backspace');
+
+                    if (position === undefined) return false;
+                    view.dispatch(
+                        transaction
+                            .setSelection(NodeSelection.create(doc, position))
+                            .setMeta('skipTrailingNode', true)
+                            .setMeta('addToHistory', false),
+                    );
+
+                    return true;
                 },
                 handlePaste: (_view, event) => {
                     const html = event.clipboardData?.getData('text/html');

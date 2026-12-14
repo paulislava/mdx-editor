@@ -177,3 +177,53 @@ test('строковый атрибут без манифеста редакти
         container.remove();
     }
 });
+
+test('добавленный атрибут принимает обычный текст и сохраняет пустое значение как JSX-флаг', async () => {
+    const source = '<Card />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const names = ['Test', 'data-example'];
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (_source, opening) => { applied = opening; }, onClose() {},
+            controls: {
+                add: ({ label, onChange }) => React.createElement('button', {
+                    type: 'button', 'aria-label': label, onClick: () => onChange(names.shift()),
+                }),
+            },
+        })));
+        const add = container.querySelector('button[aria-label="Добавить атрибут"]');
+        await React.act(async () => add.click());
+        await React.act(async () => add.click());
+        await React.act(async () => changeEditor(container.querySelector('[aria-label="JSX-значение: data-example"]'), 'test'));
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card Test data-example="test" />');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('подсказки попапа используют компонент приложения для выхода за границы области прокрутки', async () => {
+    const source = '<Card enabled />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+            controls: {
+                tooltip: ({ text, children }) => React.createElement('div', { 'data-tooltip': text }, children),
+            },
+        })));
+        assert.ok(container.querySelector('[data-tooltip="Применить атрибуты"] button'));
+        assert.ok(container.querySelector('[data-tooltip="Удалить: enabled"] button'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 type Maybe<T> = T | null;
 
@@ -124,8 +124,11 @@ export type AttributeInputProps = Pick<AttributeSelectProps, 'id' | 'label' | 'v
     type: 'text' | 'number';
 };
 
+export type AttributeTooltipProps = { text: string; children: ReactElement };
+
 export type AttributeControls = {
     input?(props: AttributeInputProps): ReactNode;
+    tooltip?(props: AttributeTooltipProps): ReactNode;
     add?(props: AddAttributeProps): ReactNode;
     select?(props: AttributeSelectProps): ReactNode;
     checkbox?(props: AttributeCheckboxProps): ReactNode;

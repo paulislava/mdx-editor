@@ -17,8 +17,8 @@ export const Surface = styled.div`
     border-top-right-radius: 0;
     margin-block-end: 1rem;
 
-    button:not([role='checkbox'], [role='combobox']),
-    input:not([type='checkbox']),
+    button:not([role='checkbox'], [role='combobox'], [data-mdx-native-control] button),
+    input:not([type='checkbox'], [data-mdx-native-control] input),
     select {
         font: inherit;
         color: inherit;
@@ -30,7 +30,7 @@ export const Surface = styled.div`
         padding-inline: 8px;
     }
 
-    button:not([role='checkbox'], [role='combobox']) {
+    button:not([role='checkbox'], [role='combobox'], [data-mdx-native-control] button) {
         display: inline-grid;
         place-items: center;
     }
@@ -49,8 +49,8 @@ export const Surface = styled.div`
         border-color: var(--mdx-accent);
     }
 
-    button:hover:not(:disabled),
-    && [role='combobox']:hover:not([aria-disabled='true']):not(:disabled) {
+    button:hover:not(:disabled):not([data-mdx-native-control] button),
+    && [role='combobox']:hover:not([aria-disabled='true'], :disabled, [data-mdx-native-control] [role='combobox']) {
         background: var(--mdx-active);
         border-color: var(--mdx-accent);
     }
@@ -211,6 +211,22 @@ export const Surface = styled.div`
         outline: none;
     }
 
+    .tiptap button[data-mdx-component-label] {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+    }
+
+    .tiptap button[data-mdx-component-label] > [hidden] {
+        display: none;
+    }
+
+    .tiptap :is([data-mdx-component], [data-mdx-component-card]).ProseMirror-selectednode {
+        background: var(--mdx-active);
+        outline: 1px solid var(--mdx-accent);
+    }
+
     .tiptap [data-mdx-attribute-count] {
         color: var(--mdx-muted);
     }
@@ -232,6 +248,7 @@ export const Surface = styled.div`
     }
 
     .tiptap [data-mdx-component-card-label] {
+        white-space: nowrap;
         color: var(--mdx-muted);
         font: 0.85em monospace;
     }

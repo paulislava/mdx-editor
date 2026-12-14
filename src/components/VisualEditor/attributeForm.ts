@@ -233,7 +233,17 @@ export async function insertRawAttributes(opening: string, entries: { name: stri
         entries.map(async ({ name, raw }) => {
             if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
 
-            const replacement = `${name}=${raw.trim()}`;
+            const value = raw.trim();
+
+            if (!value) return name;
+            const quoted = /^["'{]/.test(value)
+                ? value
+                : `"${raw
+                      .replace(/&/g, '&amp;')
+                      .replace(/"/g, '&quot;')
+                      .replace(/\r/g, '&#13;')
+                      .replace(/\n/g, '&#10;')}"`;
+            const replacement = `${name}=${quoted}`;
             const [attribute, extra] = await parseOpening(`<Component ${replacement} />`);
 
             if (extra || attribute?.name !== name) throw new Error(`Укажите одно JSX-значение для ${name}`);

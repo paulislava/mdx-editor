@@ -812,3 +812,68 @@ test('a selected MDX comment can be removed with the visual toolbar and restored
         container.remove();
     }
 });
+
+test('Backspace selects an adjacent inline component before deleting it', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = 'До <span tone="blue">внутри</span> после\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let edge;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.type.name === 'mdxInlineComponent') edge = pos + node.nodeSize;
+        });
+        assert.ok(content.querySelector('p span[data-mdx-component]'));
+        const press = () => content.dispatchEvent(new window.KeyboardEvent('keydown', {
+            key: 'Backspace', bubbles: true, cancelable: true,
+        }));
+        await act(async () => editor.commands.setTextSelection(edge));
+        await act(async () => press());
+        assert.equal(editor.state.selection.node?.type.name, 'mdxInlineComponent');
+        assert.deepEqual(changes, []);
+        await act(async () => press());
+        assert.equal(changes.at(-1), 'До  после\n');
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Delete selects a neighboring block component and removes its nested content on the second press', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = 'До\n\n<Panel>\n\n<Badge />\n\n</Panel>\n\nПосле\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        await act(async () => editor.commands.setTextSelection(3));
+        const press = () => content.dispatchEvent(new window.KeyboardEvent('keydown', {
+            key: 'Delete', bubbles: true, cancelable: true,
+        }));
+        await act(async () => press());
+        assert.equal(editor.state.selection.node?.attrs.name, 'Panel');
+        assert.deepEqual(changes, []);
+        await act(async () => press());
+        assert.equal(changes.at(-1), 'До\n\nПосле\n');
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

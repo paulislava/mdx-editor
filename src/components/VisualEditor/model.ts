@@ -22,6 +22,7 @@ export type VisualSession = {
     createFragment(documentId: string): JSONContent;
     attributeCount(opening: string): number;
     attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
+    acceptComponentRemoval(sourceId: number, doc: JSONContent): void;
     acceptAttributeEdit(sourceId: number, opening: string, doc: JSONContent, expectedSource: string): void;
 };
 
@@ -742,6 +743,21 @@ export async function createVisualSession(
             if (!tracked || !['mdxJsxFlowElement', 'mdxJsxTextElement'].includes(tracked.ast.type)) return undefined;
 
             return { source, offset: tracked.start };
+        },
+        acceptComponentRemoval(sourceId, doc) {
+            const originalComponent = context.blocks.get(sourceId)?.ast;
+
+            if (originalComponent && !['mdxJsxFlowElement', 'mdxJsxTextElement'].includes(originalComponent.type)) {
+                throw new Error('Здесь нельзя удалить компонент');
+            }
+            const alreadyRemovable = removableOriginalIds.has(sourceId);
+            removableOriginalIds.add(sourceId);
+            try {
+                session.serialize(doc);
+            } catch (error) {
+                if (!alreadyRemovable) removableOriginalIds.delete(sourceId);
+                throw error;
+            }
         },
         acceptAttributeEdit(sourceId, opening, doc, expectedSource) {
             if (!newComponents.has(sourceId) && !session.attributeAnchor(sourceId)) {
