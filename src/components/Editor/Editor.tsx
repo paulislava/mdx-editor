@@ -81,6 +81,7 @@ const EditorInner: FC<EditorProps> = ({
         key?: string;
         catalogue?: Fragment[];
     }>();
+    const startedAttributeCheck = useRef<typeof attributeCheck>();
     const [preview, setPreview] = useState<{
         input: string;
         catalogue: Fragment[];
@@ -104,12 +105,15 @@ const EditorInner: FC<EditorProps> = ({
     };
 
     useLayoutEffect(() => {
-        if (!attributeCheck) return undefined;
+        if (!attributeCheck) {
+            startedAttributeCheck.current = undefined;
+
+            return undefined;
+        }
         const { before, after, url, key, catalogue } = attributeCheck;
 
         if (
             !isVisual ||
-            value !== after ||
             url !== previewUrl ||
             attributeCheck.name !== name ||
             key !== attributePreviewKey ||
@@ -121,6 +125,13 @@ const EditorInner: FC<EditorProps> = ({
             return undefined;
         }
 
+        if (value !== after) {
+            if (value !== before || startedAttributeCheck.current === attributeCheck) setAttributeCheck(undefined);
+
+            return undefined;
+        }
+
+        startedAttributeCheck.current = attributeCheck;
         const controller = new AbortController();
         const expand = async (source: string) =>
             catalogue?.length && source.includes('mdx-fragment:')

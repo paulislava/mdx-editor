@@ -964,15 +964,21 @@ test('applying attributes preserves CRLF in Storybook and reports only new error
     const components = { Badge: [{ name: 'title', type: 'string' }] };
     const reportError = (message) => errors.push(message);
     let selectService;
+    let echoValue;
+    let delayEcho = true;
 
     function Field() {
         const [value, setValue] = React.useState(original);
         const [url, setUrl] = React.useState(previewUrl);
         selectService = setUrl;
+        echoValue = setValue;
         return React.createElement(Editor, {
             name: 'MDX', value, previewUrl: url, visualModeEnabled: true, defaultVisualMode: true,
             components,
-            onChange: ({ target }) => { changes.push(target.value); setValue(target.value); },
+            onChange: ({ target }) => {
+                changes.push(target.value);
+                if (!delayEcho) setValue(target.value);
+            },
             onAttributePreviewError: reportError,
         });
     }
@@ -1000,7 +1006,11 @@ test('applying attributes preserves CRLF in Storybook and reports only new error
         const content = await waitForContent(container);
         await applyTitle(content, 'Новая');
         assert.deepEqual(changes, [updated]);
-        const iframe = document.querySelector(`iframe[title="Проверка атрибутов MDX"][src="${previewUrl}"]`);
+        const findFrame = () => document.querySelector(`iframe[title="Проверка атрибутов MDX"][src="${previewUrl}"]`);
+        assert.equal(findFrame(), null, 'Проверка ждёт, пока форма примет применённое значение');
+        await act(async () => echoValue(updated));
+        delayEcho = false;
+        const iframe = findFrame();
         assert.ok(iframe, 'Применение запускает проверку без открытия окна предпросмотра');
         const frame = iframe.contentWindow;
         const sent = [];
@@ -1052,6 +1062,14 @@ test('applying attributes preserves CRLF in Storybook and reports only new error
         assert.equal(document.contains(legacy), false);
         assert.deepEqual(errors, ['Новая ошибка']);
         assert.equal(changes.at(-1), original.replace('Старая', 'Четвёртая'));
+
+        delayEcho = true;
+        await applyTitle(await waitForContent(container), 'Пятая');
+        const delayedValue = changes.at(-1);
+        await act(async () => echoValue(updated));
+        await act(async () => echoValue(delayedValue));
+        assert.equal(document.querySelector('iframe[title="Проверка атрибутов MDX"]'), null);
+        assert.deepEqual(errors, ['Новая ошибка']);
     } finally {
         await act(async () => root.unmount());
         container.remove();
