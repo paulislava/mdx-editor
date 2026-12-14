@@ -1,6 +1,6 @@
 {
     "name": "@paulislava/mdx-editor",
-    "version": "0.1.19",
+    "version": "3.0.0",
     "description": "Package with a mdx editor",
     "main": "dist/index.js",
     "module": "dist/index.js",
