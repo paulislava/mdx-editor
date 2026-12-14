@@ -2,6 +2,7 @@ import { RefObject, useEffect, useMemo, useState } from 'react';
 import { Diagnostic, linter } from '@codemirror/lint';
 
 import type { MdxRenderError } from '../components/Editor/Editor.types';
+import { getPreviewOrigin } from '../utils/getPreviewOrigin';
 
 type Position = {
     _bufferIndex: number;
@@ -18,7 +19,9 @@ const isRenderError = (error: unknown): error is MdxRenderError =>
 
 const getDiagnosticStart = (place: MdxRenderError['place']): Position | undefined => {
     if (!place || typeof place !== 'object') return undefined;
+
     if ('start' in place) return place.start;
+
     return place;
 };
 
@@ -28,7 +31,7 @@ const getDiagnosticEnd = (place: MdxRenderError['place']): Position | undefined 
 const uniqueDiagnostics = (errors: MdxRenderError[]) => {
     const byPosition = new Map<string, MdxRenderError>();
     errors.forEach((error) => {
-        const place = error.place;
+        const { place } = error;
         const start = getDiagnosticStart(place);
         const end = getDiagnosticEnd(place);
         const key = JSON.stringify([
@@ -42,6 +45,7 @@ const uniqueDiagnostics = (errors: MdxRenderError[]) => {
         ]);
         byPosition.set(key, error);
     });
+
     return [...byPosition.values()];
 };
 
@@ -51,10 +55,12 @@ const matchesLegacyComponent = (error: MdxRenderError, source: string) => {
     const position = getDiagnosticStart(error.place);
     const line = position?.line ?? error.line;
     const column = position?.column ?? error.column;
+
     if (!line || !column) return false;
 
     const remainder = source.split('\n')[line - 1]?.slice(column - 1);
     const component = remainder?.match(/^<([A-Z][\w.:-]*)(?=[\s/>])/u)?.[1];
+
     return !!component && error.message?.includes(`"${component}"`);
 };
 
@@ -62,23 +68,31 @@ export const useMdxRenderLinter = (
     value: unknown,
     previewRef: RefObject<HTMLIFrameElement>,
     onFixError?: (error: MdxRenderError) => void,
+    previewUrl?: string,
 ) => {
     const [renderErrors, setRenderErrors] = useState<MdxRenderError[]>([]);
 
     useEffect(() => {
+        const origin = getPreviewOrigin(previewUrl);
         const handleMessage = (event: MessageEvent) => {
             if (event.source !== previewRef.current?.contentWindow) return;
+
+            if (previewUrl && event.origin !== origin) return;
+
             if (Array.isArray(event.data?.mdxDiagnostics)) {
                 if (event.data.mdxSource === (value ?? '')) {
                     setRenderErrors(uniqueDiagnostics(event.data.mdxDiagnostics.filter(isRenderError)));
                 }
+
                 return;
             }
+
             if (event.data?.mdxError === null) {
                 setRenderErrors([]);
             } else if (typeof event.data?.mdxError === 'string') {
                 try {
                     const error: unknown = JSON.parse(event.data.mdxError);
+
                     if (isRenderError(error) && matchesLegacyComponent(error, String(value ?? ''))) {
                         setRenderErrors((prev) => uniqueDiagnostics([...prev, error]));
                     }
@@ -92,30 +106,40 @@ export const useMdxRenderLinter = (
         window.addEventListener('message', handleMessage);
 
         return () => window.removeEventListener('message', handleMessage);
-    }, [value, previewRef]);
+    }, [value, previewRef, previewUrl]);
 
     const renderLinter = useMemo(
         () =>
             linter((view) => {
                 const { doc } = view.state;
                 const positionToOffset = ({ line, column }: Pick<Position, 'line' | 'column'>) => {
-                    if (!Number.isInteger(line) || line < 1 || line > doc.lines || !Number.isInteger(column) || column < 1) {
+                    if (
+                        !Number.isInteger(line) ||
+                        line < 1 ||
+                        line > doc.lines ||
+                        !Number.isInteger(column) ||
+                        column < 1
+                    ) {
                         return undefined;
                     }
                     const { from, to } = doc.line(line);
+
                     return Math.min(from + column - 1, to);
                 };
                 const diagnostics: Diagnostic[] = [];
 
                 renderErrors.forEach((renderError) => {
-                    const place = renderError.place;
+                    const { place } = renderError;
                     const position = getDiagnosticStart(place);
                     const line = position?.line ?? renderError.line;
                     const column = position?.column ?? renderError.column ?? 1;
                     const start = line === undefined ? undefined : positionToOffset({ line, column });
                     const from = start ?? 0;
                     const end = getDiagnosticEnd(place);
-                    const to = start === undefined ? doc.length : Math.max(from, (end && positionToOffset(end)) ?? doc.line(line).to);
+                    const to =
+                        start === undefined
+                            ? doc.length
+                            : Math.max(from, (end && positionToOffset(end)) ?? doc.line(line).to);
 
                     const message = renderError.message || renderError.reason;
 

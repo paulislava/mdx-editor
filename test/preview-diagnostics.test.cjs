@@ -80,3 +80,45 @@ test('preview diagnostics belong to the current article and keep distinct positi
         delete global.IS_REACT_ACT_ENVIRONMENT;
     }
 });
+
+test('changing Storybook clears diagnostics from the former renderer', async () => {
+    const dom = new JSDOM('<div id="root"></div><iframe></iframe>', { url: 'https://strapi.example' });
+    global.window = dom.window;
+    global.document = dom.window.document;
+    global.IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.getElementById('root'));
+    const previewRef = { current: document.querySelector('iframe') };
+    const source = '<Article />';
+    const oldOrigin = 'https://old-story.example';
+    const newOrigin = 'https://new-story.example';
+    let diagnostics;
+
+    function Editor({ previewUrl }) {
+        ({ renderErrors: diagnostics } = useMdxRenderLinter(source, previewRef, undefined, previewUrl));
+        return null;
+    }
+
+    const render = origin => React.act(async () => root.render(React.createElement(Editor, { previewUrl: origin + '/iframe.html' })));
+    const send = origin => React.act(async () => window.dispatchEvent(new window.MessageEvent('message', {
+        data: { mdxSource: source, mdxDiagnostics: [{ message: 'Ошибка компонента' }] },
+        source: previewRef.current.contentWindow,
+        origin,
+    })));
+    try {
+        await render(oldOrigin);
+        await send(oldOrigin);
+        assert.equal(diagnostics.length, 1);
+        await render(newOrigin);
+        assert.deepEqual(diagnostics, []);
+        await send(oldOrigin);
+        assert.deepEqual(diagnostics, []);
+        await send(newOrigin);
+        assert.equal(diagnostics.length, 1);
+    } finally {
+        await React.act(async () => root.unmount());
+        dom.window.close();
+        delete global.window;
+        delete global.document;
+        delete global.IS_REACT_ACT_ENVIRONMENT;
+    }
+});

@@ -4,6 +4,7 @@ import * as S from '../PreviewPopup/PreviewPopup.styled';
 import { useSetFalse, useSetTrue } from '../../hooks/booleans';
 import { BigActionButton } from '../Editor/Editor.styled';
 import { Popup } from '../Popup/Popup';
+import { getPreviewOrigin } from '../../utils/getPreviewOrigin';
 
 type PreviewPopupButtonProps = {
     previewUrl: string;
@@ -19,11 +20,18 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
     const open = useSetTrue(setIsOpen);
 
     useEffect(() => {
+        const origin = getPreviewOrigin(previewUrl);
+
+        if (!origin) return;
         const sendSource = () => {
-            iframeRef.current?.contentWindow?.postMessage({ mdx: value ?? '', mdxDiagnostics: true }, '*');
+            iframeRef.current?.contentWindow?.postMessage({ mdx: value ?? '', mdxDiagnostics: true }, origin);
         };
         const handleMessage = (event: MessageEvent) => {
-            if (event.source === iframeRef.current?.contentWindow && event.data?.mdxLoaded === true) {
+            if (
+                event.origin === origin &&
+                event.source === iframeRef.current?.contentWindow &&
+                event.data?.mdxLoaded === true
+            ) {
                 sendSource();
             }
         };
@@ -32,7 +40,7 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
         sendSource();
 
         return () => window.removeEventListener('message', handleMessage);
-    }, [value, iframeRef]);
+    }, [value, iframeRef, previewUrl]);
 
     const finalKeys = useMemo(() => ['preview', ...(keys || [])], [keys]);
 
@@ -47,7 +55,7 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
             </BigActionButton>
 
             <Popup isOpen={isOpen} onClose={close} title="Предпросмотр" keys={finalKeys} resizable>
-                <S.Container src={previewUrl} ref={iframeRef} />
+                <S.Container key={previewUrl} src={previewUrl} ref={iframeRef} />
             </Popup>
         </>
     );

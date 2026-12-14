@@ -93,11 +93,14 @@ export interface EditorProps extends EditorFieldProps {
     fragments?: Fragment[];
     components?: Maybe<MdxComponents>;
     previewUrl?: string;
+    toolbarActions?: ReactNode;
     autoFixUrl?: string;
     autoFixAdapter?: AutoFixAdapter;
     onAutoFixError?: (error: Error) => void;
     renderAutoFixError?: (message: string, dismiss: () => void) => ReactNode;
     visualModeEnabled?: boolean;
+    defaultVisualMode?: boolean;
+    onVisualModeChange?: (enabled: boolean) => void;
     visualLabelId?: string;
     keys?: string[];
 }

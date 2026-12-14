@@ -201,3 +201,30 @@ test('the source editor uses the active theme and keeps the mode button accessib
         container.remove();
     }
 });
+
+test('an explicit visual default opens formatted content and only manual switches report a preference', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Текст',
+            visualModeEnabled: true,
+            defaultVisualMode: true,
+            onVisualModeChange: mode => changes.push(mode),
+            onChange: () => assert.fail('Выбор режима не должен менять содержимое'),
+        })));
+        const button = container.querySelector('button[aria-label="Визуальный режим"]');
+        assert.equal(button.getAttribute('aria-pressed'), 'true');
+        assert.equal((await waitForContent(container)).querySelector('h1').textContent, 'Текст');
+        assert.deepEqual(changes, []);
+        await act(async () => button.click());
+        assert.equal(button.getAttribute('aria-pressed'), 'false');
+        assert.deepEqual(changes, [false]);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

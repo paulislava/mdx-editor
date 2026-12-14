@@ -197,6 +197,8 @@ export const ModeToggle = styled.button`
         color: #fff;
         background: ${({ theme }) => theme.colors?.buttonPrimary600 || '#4945ff'};
         border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+        border-radius: 0;
+        box-shadow: inset 0 2px 4px rgb(0 0 0 / 24%);
     }
 
     &:focus-visible {

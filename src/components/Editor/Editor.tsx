@@ -31,11 +31,14 @@ const EditorInner: FC<EditorProps> = ({
     fragments,
     components,
     previewUrl,
+    toolbarActions,
     autoFixUrl,
     autoFixAdapter: customAdapter,
     onAutoFixError,
     renderAutoFixError,
     visualModeEnabled = false,
+    defaultVisualMode = false,
+    onVisualModeChange,
     visualLabelId,
     keys,
 }) => {
@@ -55,10 +58,10 @@ const EditorInner: FC<EditorProps> = ({
 
     const ref = useRef<ReactCodeMirrorRef>(null);
     const previewRef = useRef<HTMLIFrameElement>(null);
-    const [visualMode, setVisualMode] = useState(false);
+    const [visualMode, setVisualMode] = useState<boolean>();
     const [visualError, setVisualError] = useState<string | null>(null);
     const [showFixDetails, setShowFixDetails] = useState(false);
-    const isVisual = visualModeEnabled && visualMode;
+    const isVisual = visualModeEnabled && (visualMode ?? defaultVisualMode);
     const sourceValue = useMemo(
         () => (visualModeEnabled && value != null ? normalizeLineBreaks(value) : value ?? undefined),
         [value, visualModeEnabled],
@@ -94,7 +97,12 @@ const EditorInner: FC<EditorProps> = ({
         visualModeEnabled,
     );
 
-    const { renderLinter, renderErrors } = useMdxRenderLinter(value, previewRef, adapter ? fixError : undefined);
+    const { renderLinter, renderErrors } = useMdxRenderLinter(
+        value,
+        previewRef,
+        adapter ? fixError : undefined,
+        previewUrl,
+    );
     const hasMdxErrors = useMemo(
         () => !!adapter && getMdxAutofixErrors(value ?? '', renderErrors).length > 0,
         [adapter, value, renderErrors],
@@ -333,6 +341,7 @@ const EditorInner: FC<EditorProps> = ({
                             onClick={() => {
                                 setVisualError(null);
                                 setVisualMode(!isVisual);
+                                onVisualModeChange?.(!isVisual);
                             }}
                         >
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -467,6 +476,7 @@ const EditorInner: FC<EditorProps> = ({
                         Форматировать
                     </S.BigActionButton>
                     {!isVisual && <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />}
+                    {toolbarActions}
                     <PreviewPopupButton keys={keys} previewUrl={previewUrl} value={value} iframeRef={previewRef} />
                 </S.ButtonsGroup>
             </S.Buttons>
