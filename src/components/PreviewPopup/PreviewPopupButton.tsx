@@ -1,5 +1,6 @@
 import React, { useState, FC, RefObject, useEffect, useMemo } from 'react';
 
+import { ActionTooltip } from '../Editor/ActionTooltip';
 import * as S from '../PreviewPopup/PreviewPopup.styled';
 import { useSetFalse, useSetTrue } from '../../hooks/booleans';
 import { BigActionButton } from '../Editor/Editor.styled';
@@ -52,18 +53,20 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
 
     return (
         <>
-            <BigActionButton
-                as="button"
-                type="button"
-                aria-label={compact ? 'Предпросмотр' : undefined}
-                title={compact ? 'Предпросмотр' : undefined}
-                aria-expanded={isOpen}
-                $compact={compact}
-                $open={isOpen}
-                onClick={open}
-            >
-                {compact ? <ActionIcon name="preview" /> : 'Предпросмотр'}
-            </BigActionButton>
+            <ActionTooltip text="Предпросмотр">
+                <BigActionButton
+                    as="button"
+                    type="button"
+                    aria-label={compact ? 'Предпросмотр' : undefined}
+                    title={compact ? 'Предпросмотр' : undefined}
+                    aria-expanded={isOpen}
+                    $compact={compact}
+                    $open={isOpen}
+                    onClick={open}
+                >
+                    {compact ? <ActionIcon name="preview" /> : 'Предпросмотр'}
+                </BigActionButton>
+            </ActionTooltip>
 
             <Popup isOpen={isOpen} onClose={close} title="Предпросмотр" keys={finalKeys} resizable>
                 <S.Container key={previewUrl} src={previewUrl} ref={iframeRef} />

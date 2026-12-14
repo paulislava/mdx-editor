@@ -217,3 +217,77 @@ test('уже опубликованная автоссылка внутри JSX-
     edit(doc, 'Сайт', 'Адрес');
     assert.equal(session.serialize(doc), input.replace('Сайт', 'Адрес'));
 });
+
+test('soft breaks from Shift+Enter survive an empty list item and empty document', async () => {
+    for (const source of ['1. Первый\n2.\n3. Третий\n', '', '<Card mode="quiet">\n\n-\n\n</Card>\n']) {
+        const session = await open(source);
+        const edited = structuredClone(session.content);
+        const paragraph = nodes(edited).find(node => node.type === 'paragraph' && !node.content?.length);
+        assert.ok(paragraph);
+        paragraph.content = [];
+        for (let count = 1; count <= 2; count += 1) {
+            paragraph.content.push({ type: 'hardBreak' });
+            const expected = '<br />'.repeat(count);
+            const result = session.serialize(edited);
+            assert.ok(result.includes(expected));
+            if (source.startsWith('1.')) assert.equal(result, source.replace('2.', `2. ${expected}`));
+            if (source.startsWith('<Card')) assert.equal(result, source.replace('\n-\n', `\n- ${expected}\n`));
+            const reopened = await open(result);
+            assert.equal(nodes(reopened.content).filter(node => node.type === 'hardBreak').length, count);
+        }
+    }
+});
+
+test('вставка компонента сохраняет окружающий MDX и разрешает изменить атрибут только у вставленного экземпляра', async () => {
+    const source = '# Пример\r\n\r\n<Badge tone=\'old\' />\r\n\r\nТекст  __без изменений__\r\n';
+    const session = await open(source);
+    const original = structuredClone(session.content);
+    const doc = structuredClone(original);
+    const inserted = session.createComponent('Badge', false);
+    doc.content.splice(2, 0, inserted);
+    const expected = source.replace('Текст', '<Badge />\r\n\r\nТекст');
+    assert.equal(session.serialize(doc), expected);
+    const { createAttributeDraft } = require('../src/components/VisualEditor/attributeSource.ts');
+    const anchor = session.attributeAnchor(inserted.attrs.sourceId, doc);
+    const draft = await createAttributeDraft(expected, '<Badge />', anchor);
+    assert.ok(draft);
+    const opening = '<Badge tone="new" />';
+    inserted.attrs.raw = opening;
+    const updated = draft.apply(opening);
+    session.acceptAttributeEdit(inserted.attrs.sourceId, opening, doc, updated);
+    assert.equal(session.serialize(doc), expected.replace('<Badge />', opening));
+    assert.equal(session.serialize(original), source);
+    assert.throws(() => session.createComponent('Badge />\n<div', true));
+
+    const duplicate = structuredClone(doc);
+    duplicate.content.push(inserted);
+    assert.throws(() => session.serialize(duplicate), /Компоненты/);
+});
+
+test('вложенный парный компонент поддерживает форматированное содержимое и не стирает выражения родителя', async () => {
+    const source = 'До\n\n<Panel {...options}>\n\n  Содержимое\n\n  {value}\n\n</Panel>\n';
+    const session = await open(source);
+    const doc = structuredClone(session.content);
+    const nested = session.createComponent('Card', true);
+    nested.content = [{ type: 'paragraph', content: [{ type: 'text', text: 'Важное', marks: [{ type: 'bold' }] }] }];
+    nodes(doc).find(node => node.attrs?.name === 'Panel').content.push(nested);
+    const saved = session.serialize(doc);
+    assert.ok(saved.startsWith('До\n\n<Panel {...options}>\n\n  Содержимое\n\n  {value}'));
+    assert.match(saved, /<Card>\n\n\*\*Важное\*\*\n\n<\/Card>/);
+    const reopened = await open(saved);
+    assert.equal(reopened.serialize(reopened.content), saved);
+});
+
+test('вставка компонента внутри текста сохраняет исходную запись сущностей по обе её стороны', async () => {
+    const source = 'A &amp; B &#169; C\n';
+    const session = await open(source);
+    const doc = structuredClone(session.content);
+    const paragraph = doc.content[0];
+    const original = paragraph.content[0];
+    paragraph.content = [
+        { ...original, text: 'A ' },
+        session.createComponent('Card', false, true),
+        { ...original, text: '& B © C' },
+    ];
+    assert.equal(session.serialize(doc), 'A <Card />&amp; B &#169; C\n');
+});

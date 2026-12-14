@@ -1,6 +1,8 @@
 import { Extension, Mark, Node, type Extensions } from '@tiptap/core';
 import { Code } from '@tiptap/extension-code';
 import { StarterKit } from '@tiptap/starter-kit';
+import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
+import type { NodeViewConstructor } from '@tiptap/pm/view';
 
 const source = Extension.create({
     name: 'mdxSourceRanges',
@@ -74,6 +76,81 @@ function component(inline: boolean) {
             opening: { default: '', rendered: false },
             closing: { default: '', rendered: false },
         }),
+        addProseMirrorPlugins() {
+            const nodeView: NodeViewConstructor = (node, view, getPos) => {
+                const tag = inline ? 'span' : 'div';
+                const dom = document.createElement(tag);
+                const button = document.createElement('button');
+                const contentDOM = document.createElement(tag);
+                dom.dataset.mdxComponent = '';
+                button.dataset.mdxComponentLabel = '';
+                button.type = 'button';
+                button.contentEditable = 'false';
+                button.style.cursor = 'pointer';
+                contentDOM.dataset.mdxComponentContent = '';
+                dom.append(button, contentDOM);
+                let currentNode = node;
+                let expanded = true;
+                const render = () => {
+                    const name = currentNode.attrs.name || '…';
+                    const action = expanded ? 'Свернуть' : 'Развернуть';
+                    button.textContent = `<${name}> ${expanded ? '▾' : '▸'}`;
+                    button.setAttribute('aria-expanded', String(expanded));
+                    button.setAttribute('aria-label', `${action} ${name}`);
+                    button.title = `${action} ${name}`;
+                    contentDOM.hidden = !expanded;
+                };
+                button.addEventListener('click', () => {
+                    if (expanded) {
+                        const pos = getPos();
+                        const { selection, doc } = view.state;
+
+                        if (
+                            typeof pos === 'number' &&
+                            selection.to > pos &&
+                            selection.from < pos + currentNode.nodeSize
+                        ) {
+                            const target = Math.min(pos + currentNode.nodeSize, doc.content.size);
+                            const next = TextSelection.near(doc.resolve(target));
+                            const safe =
+                                next.from > pos && next.to < pos + currentNode.nodeSize
+                                    ? NodeSelection.create(doc, pos)
+                                    : next;
+                            view.dispatch(
+                                view.state.tr
+                                    .setSelection(safe)
+                                    .setMeta('skipTrailingNode', true)
+                                    .setMeta('addToHistory', false),
+                            );
+                        }
+                    }
+                    expanded = !expanded;
+                    render();
+                });
+                render();
+
+                return {
+                    dom,
+                    contentDOM,
+                    update(updatedNode) {
+                        if (updatedNode.type !== currentNode.type) return false;
+                        currentNode = updatedNode;
+                        render();
+
+                        return true;
+                    },
+                    stopEvent: (event) => button.contains(event.target as globalThis.Node),
+                    ignoreMutation: (mutation) =>
+                        mutation.target === button ||
+                        button.contains(mutation.target) ||
+                        (mutation.type === 'attributes' &&
+                            mutation.target === contentDOM &&
+                            mutation.attributeName === 'hidden'),
+                };
+            };
+
+            return [new Plugin({ props: { nodeViews: { [this.name]: nodeView } } })];
+        },
         renderHTML: ({ node }) => {
             const tag = inline ? 'span' : 'div';
 
@@ -181,8 +258,25 @@ function cell(header: boolean) {
     });
 }
 
+const isolatedHardBreak = Extension.create({
+    name: 'mdxIsolatedHardBreak',
+    addKeyboardShortcuts() {
+        return {
+            'Shift-Enter': () => {
+                const { $from, $to } = this.editor.state.selection;
+                const { parent } = $from;
+
+                if (!parent.type.spec.isolating || !parent.inlineContent || !$from.sameParent($to)) return false;
+
+                return this.editor.commands.insertContent({ type: 'hardBreak' });
+            },
+        };
+    },
+});
+
 export const visualExtensions: Extensions = [
     StarterKit.configure({ code: false, link: { openOnClick: false, autolink: false, linkOnPaste: false } }),
+    isolatedHardBreak,
     Code.extend({ excludes: '' }),
     source,
     sourceSpan,

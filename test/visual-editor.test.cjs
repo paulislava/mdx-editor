@@ -84,7 +84,7 @@ test('visual switch edits formatted content and keeps the resulting MDX in sourc
     }
 
     try {
-        await act(async () => root.render(React.createElement(Field)));
+        await act(async () => root.render(React.createElement(React.StrictMode, null, React.createElement(Field))));
         const mode = container.querySelector('button[aria-label="Визуальный режим"]');
         assert.ok(mode, "В панели должна быть кнопка визуального режима");
         assert.ok(mode.querySelector('svg'));
@@ -108,7 +108,7 @@ test('visual switch edits formatted content and keeps the resulting MDX in sourc
         assert.match(changed.at(-1), /\*\*Первый\*\*/);
         assert.ok(changed.at(-1).endsWith('<Badge tone={"green"} />\n'));
         assert.equal(container.querySelector('[aria-label="Жирный"]').getAttribute('aria-pressed'), 'true');
-        const button = (text) => [...container.querySelectorAll('button')].find(node => node.textContent === text);
+        const button = (label) => container.querySelector(`button[aria-label="${label}"]`);
         await act(async () => button('Отменить').click());
         assert.equal(changed.at(-1), source);
         await act(async () => button('Повторить').click());
@@ -278,6 +278,385 @@ test('the MDX action row uses named icon buttons and ends with the service picke
         }
         assert.equal(actions.lastElementChild.textContent, 'Все сервисы');
         assert.equal(getComputedStyle(actions).getPropertyValue('margin-inline-start'), 'auto');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('keyboard help shows the shortcuts available in each editor mode', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Заголовок',
+            visualModeEnabled: true,
+            autoFixAdapter: { async fix() { return { fixedSource: '# Заголовок', changes: [] }; } },
+            onChange() {},
+        })));
+        const help = () => [...container.querySelectorAll('details')].find(
+            node => node.querySelector('summary')?.textContent === 'Сочетания клавиш',
+        );
+        assert.match(help().textContent, /автодополнение/);
+        assert.match(help().textContent, /форматировать содержимое/);
+        assert.match(help().textContent, /автоисправление/);
+        help().open = true;
+        const button = container.querySelector('[aria-label="Визуальный режим"]');
+        await act(async () => button.click());
+        await waitForContent(container);
+        assert.ok(help()?.open, 'подсказка должна остаться открытой при смене режима');
+        assert.match(help().textContent, /Control\+B/);
+        assert.match(help().textContent, /Control\+K[^—]+— добавить или изменить ссылку/);
+        assert.match(help().textContent, /автоисправление/);
+        assert.doesNotMatch(help().textContent, /автодополнение/);
+        await act(async () => button.click());
+        assert.match(help().textContent, /автодополнение/);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Fragments uses an accessible icon and grey toolbar actions have an enabled hover state', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Заголовок',
+            visualModeEnabled: true,
+            previewUrl: '/storybook',
+            fragments: [{ Title: 'Пример', Content: 'Фрагмент' }],
+            onChange() {},
+        })));
+        const buttons = ['Фрагменты', 'Предпросмотр', 'Форматировать', 'Жирный'].map(
+            name => container.querySelector(`button[aria-label="${name}"]`),
+        );
+        assert.ok(buttons[0]?.querySelector('svg'));
+        assert.equal(buttons[0].textContent.trim(), '');
+        const assertHover = (actionButtons) => {
+            const hoverRules = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).filter(
+                rule => rule.selectorText?.includes(':hover') && rule.selectorText.includes(':not(:disabled)'),
+            );
+            for (const button of actionButtons) {
+                assert.ok(hoverRules.some(rule => button.matches(rule.selectorText.replace(':hover', ''))),
+                    `Нет состояния наведения у ${button.getAttribute('aria-label') || button.textContent}`);
+            }
+        };
+        assertHover(buttons);
+        await act(async () => container.querySelector('[aria-label="Визуальный режим"]').click());
+        await waitForContent(container);
+        const visualButtons = [...container.querySelectorAll('[aria-label="Форматирование MDX"] button:enabled')];
+        assert.ok(visualButtons.some(button => button.getAttribute('aria-label') === 'Цитата'));
+        assertHover(visualButtons);
+        await act(async () => container.querySelector('[aria-label="Визуальный режим"]').click());
+        const fragments = container.querySelector('button[aria-label="Фрагменты"]');
+        await act(async () => fragments.click());
+        assert.equal(fragments.getAttribute('aria-expanded'), 'true');
+        assert.match(document.body.textContent, /Пример/);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the active editor and service control share one square border at their seam', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Заголовок',
+            visualModeEnabled: true,
+            defaultVisualMode: true,
+            toolbarActions: React.createElement('button', {
+                type: 'button', role: 'combobox', 'aria-label': 'Сервис',
+                style: { border: '1px solid gray' },
+            }, 'Блог'),
+            onChange() {},
+        })));
+        await waitForContent(container);
+        const service = container.querySelector('[role="combobox"]');
+        const surface = container.querySelector('[aria-label="Форматирование MDX"]').parentElement;
+        assert.equal(getComputedStyle(service).borderRadius, '0');
+        const buttonRules = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).filter(
+            rule => rule.style?.getPropertyValue('border-bottom-width') === '0' && rule.selectorText?.includes('combobox') && service.matches(rule.selectorText),
+        );
+        assert.ok(buttonRules.some(rule => rule.style.getPropertyValue('border-bottom-width') === '0'));
+        assert.equal(getComputedStyle(surface).getPropertyValue('border-top-left-radius'), '0');
+        assert.equal(getComputedStyle(surface).getPropertyValue('border-top-right-radius'), '0');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('visual toolbar renders accessible icons and accepts an application heading selector', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: 'Абзац для проверки',
+            visualModeEnabled: true,
+            defaultVisualMode: true,
+            renderHeadingSelect: ({ value, options, onChange }) => React.createElement('button', {
+                'data-heading-selector': '',
+                onClick: () => onChange(2),
+            }, options.find(option => option.value === value).label),
+            onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const toolbar = container.querySelector('[aria-label="Форматирование MDX"]');
+        const selector = toolbar.querySelector('[data-heading-selector]');
+        assert.ok(selector, 'панель должна использовать селектор от приложения');
+        await act(async () => selector.click());
+        assert.equal(content.querySelector('h2')?.textContent, 'Абзац для проверки');
+        for (const name of ['Жирный', 'Курсив', 'Подчёркивание', 'Зачёркивание', 'Ссылка', 'Маркированный список',
+            'Нумерованный список', 'Цитата', 'Строчный код', 'Блок кода', 'Очистить формат', 'Отменить', 'Повторить']) {
+            const button = toolbar.querySelector(`button[aria-label="${name}"]`);
+            assert.ok(button?.querySelector('svg'), name);
+            assert.ok(document.getElementById(button.getAttribute('aria-describedby'))?.textContent.startsWith(name));
+            assert.equal(button.textContent.trim(), '');
+        }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('visual component attributes can be opened and only their opening tag is edited', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const opening = '<Card tone={config.tone} title="Старая" {...props}>';
+    const hidden = `[^пример]:\n    ${opening}Скрытый компонент</Card>\n\n`;
+    const shown = `${opening}\n\nПервый абзац\n\n</Card>\n`;
+    const source = hidden + shown;
+    const changed = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: { Card: [
+                { name: 'title', type: 'string', possibleTypes: ['string'], possibleValues: [] },
+                { name: 'layoutVariant', type: 'string', possibleTypes: ['string'], possibleValues: ['compact', 'wide'] },
+            ] },
+            onChange: ({ target }) => changed.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const collapse = content.querySelector('button[data-mdx-component-label]');
+        assert.ok(collapse);
+        await act(async () => collapse.click());
+        assert.equal(collapse.getAttribute('aria-expanded'), 'false');
+        await act(async () => collapse.click());
+        let componentCursor;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.type.name === 'mdxComponent' && node.attrs.name === 'Card') componentCursor = pos + 2;
+        });
+        await act(async () => editor.commands.setTextSelection(componentCursor));
+        const button = container.querySelector('button[aria-label="Атрибуты компонента"]');
+        assert.ok(button && !button.disabled);
+        await act(async () => button.click());
+        const panel = container.querySelector('[aria-label="Атрибуты компонента Card"]');
+        assert.ok(panel);
+        const code = panel.querySelector('.cm-content');
+        assert.match(code.textContent, /tone=\{config\.tone\}/);
+        const { EditorView } = require('@codemirror/view');
+        const view = EditorView.findFromDOM(code);
+        const draft = view.state.doc.toString();
+        const { startCompletion, currentCompletions, closeCompletion } = require('@codemirror/autocomplete');
+        await act(async () => {
+            view.dispatch({ changes: { from: 0, to: draft.length, insert: '<Card layout>' }, selection: { anchor: 12 } });
+            startCompletion(view);
+            await new Promise(resolve => setTimeout(resolve, 175));
+        });
+        assert.ok(currentCompletions(view.state).some(option => option.label === 'layoutVariant'));
+        await act(async () => {
+            closeCompletion(view);
+            view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: draft } });
+        });
+        await act(async () => view.dispatch({ changes: { from: 0, to: draft.length, insert: draft.replace('Старая', 'Новая') } }));
+        const fold = panel.querySelector('button[aria-label="Свернуть атрибуты"]');
+        assert.ok(fold);
+        const draftRegion = document.getElementById(fold.getAttribute('aria-controls'));
+        await act(async () => fold.click());
+        assert.equal(fold.getAttribute('aria-expanded'), 'false');
+        assert.equal(draftRegion.hidden, true);
+        assert.deepEqual(changed, []);
+        await act(async () => fold.click());
+        assert.equal(draftRegion.hidden, false);
+        assert.match(view.state.doc.toString(), /Новая/);
+        await act(async () => panel.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.deepEqual(changed, [hidden + shown.replace('Старая', 'Новая')]);
+        assert.ok(editor.can().undo());
+        await act(async () => editor.commands.undo());
+        assert.equal(changed.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('visual component completion uses the manifest and inserts one undoable component', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = 'Начало\n\nКонец  __как было__\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: { Badge: [], Card: [] },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        await act(async () => editor.commands.setTextSelection(3));
+        const button = container.querySelector('button[aria-label="Вставить компонент"]');
+        assert.ok(button);
+        await act(async () => button.click());
+        const input = container.querySelector('input[role="combobox"]');
+        const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+        await act(async () => {
+            setValue.call(input, 'ca');
+            input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        });
+        assert.deepEqual(Array.from(container.querySelectorAll('[role="option"]')).map(node => node.textContent), ['Card']);
+        await act(async () => input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+        assert.deepEqual(changes, [source.replace('Начало', 'На<Card />чало')]);
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('component insertion in an empty list item preserves its marker and undo stays separate from typing', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '- До\n-\n- После\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: { Card: [{ name: 'children', type: 'ReactNode', possibleTypes: [], possibleValues: [] }] },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const editor = (await waitForContent(container)).editor;
+        let emptyItem;
+        editor.state.doc.descendants((node, position, parent) => {
+            if (node.type.name === 'paragraph' && !node.content.size && parent.type.name === 'listItem') emptyItem = position + 1;
+        });
+        await act(async () => editor.commands.setTextSelection(emptyItem));
+        await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
+        await act(async () => container.querySelector('button[role="option"]').click());
+        const inserted = '- До\n- <Card></Card>\n- После\n';
+        assert.equal(changes.at(-1), inserted);
+        await act(async () => editor.commands.insertContent('текст'));
+        assert.match(changes.at(-1), /текст/);
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), inserted);
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Shift+Enter works inside a Markdown table cell and preserves neighboring cells', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '| Left | Right |\n| --- | --- |\n| Первый | Второй |\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let splitAt;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.isText && node.text === 'Первый') splitAt = pos + 3;
+        });
+        await act(async () => editor.commands.setTextSelection(splitAt));
+        const event = new dom.window.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+        await act(async () => {
+            editor.view.someProp('handleKeyDown', handle => handle(editor.view, event));
+        });
+        assert.equal(changes.at(-1), source.replace('Первый', 'Пер<br />вый'));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('toolbar starts with history actions and exposes accessible tooltips', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'Текст', visualModeEnabled: true, defaultVisualMode: true,
+            onChange: () => {}, fragments: [{ Title: 'Пример', Content: 'x' }],
+        })));
+        await waitForContent(container);
+        const toolbar = container.querySelector('[aria-label="Форматирование MDX"]');
+        assert.deepEqual(Array.from(toolbar.querySelectorAll('button')).slice(0, 2).map(button => button.getAttribute('aria-label')), ['Отменить', 'Повторить']);
+        for (const button of container.querySelectorAll('[aria-label="Форматирование MDX"] button, button[aria-label="Визуальный режим"], button[aria-label="Форматировать"], button[aria-label="Предпросмотр"]')) {
+            const id = button.getAttribute('aria-describedby');
+            assert.ok(id, `Подсказка отсутствует: ${button.getAttribute('aria-label')}`);
+            assert.equal(document.getElementById(id)?.getAttribute('role'), 'tooltip');
+        }
+        assert.match(document.getElementById(toolbar.querySelector('button[aria-label="Отменить"]').getAttribute('aria-describedby')).textContent, /Z/);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('preview highlight survives editor-only trailing paragraphs and is cleared after source edits', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = 'До\n\n<Missing />\n';
+    const { VisualEditor } = require('../src/components/VisualEditor/VisualEditor.tsx');
+    const warnings = [{ type: 'warning', ruleId: 'missing-component', line: 3, column: 1, message: 'Компонент "Missing" не найден' }];
+    try {
+        function Field() {
+            const [value, setValue] = React.useState(source);
+            return React.createElement(VisualEditor, {
+                name: 'MDX', value, readOnly: false,
+                renderErrors: value === source ? warnings : [],
+                onChange: setValue, onImportError: message => assert.fail(message),
+            });
+        }
+        await act(async () => root.render(React.createElement(Field)));
+        const visual = await waitForContent(container);
+        assert.ok(visual.querySelector('[data-mdx-diagnostic="warning"]'), JSON.stringify({
+            row: container.querySelector('details li')?.textContent,
+            linked: Boolean(container.querySelector('details li button')),
+            plugin: visual.editor.state.plugins.find(plugin => plugin.key.startsWith('mdxVisualDiagnostics'))
+                ?.getState(visual.editor.state).find().map(({ from, to }) => ({ from, to })),
+            source: visual.editor.getText(),
+        }));
+        const editor = visual.editor;
+        await act(async () => {
+            editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, editor.schema.nodes.paragraph.create()));
+        });
+        assert.ok(visual.querySelector('[data-mdx-diagnostic="warning"]'));
+        await act(async () => editor.commands.insertContentAt(1, 'Текст. '));
+        assert.equal(visual.querySelector('[data-mdx-diagnostic]'), null);
     } finally {
         await act(async () => root.unmount());
         container.remove();

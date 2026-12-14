@@ -1,12 +1,28 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
-import type { EditorState } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
+import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { Extension } from '@codemirror/state';
 
+import { ActionTooltip } from '../Editor/ActionTooltip';
+import { ActionIcon } from '../Editor/ActionIcon';
+import type { EditorProps, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
+import { CHILDREN_PROP } from '../../constants';
 import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
 
 import { createVisualSession } from './model';
 import { visualExtensions } from './extensions';
+import { createAttributeDraft, type AttributeDraft } from './attributeSource';
+import { VisualAttributesEditor } from './VisualAttributesEditor';
+import { ComponentPicker } from './ComponentPicker';
+import {
+    resolveVisualDiagnosticTargets,
+    revealVisualDiagnostic,
+    setVisualDiagnostics,
+    visualDiagnosticsExtension,
+} from './diagnostics';
 import * as S from './VisualEditor.styled';
 
 type Session = Awaited<ReturnType<typeof createVisualSession>>;
@@ -18,10 +34,19 @@ type Props = {
     readOnly: boolean;
     onChange(source: string): void;
     onImportError(message: string): void;
+    renderHeadingSelect?: EditorProps['renderHeadingSelect'];
+    attributeLanguage?: Extension;
+    components?: MdxComponents | null;
+    renderErrors: MdxRenderError[];
 };
+const extensions = [...visualExtensions, visualDiagnosticsExtension];
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 const headings: HeadingLevel[] = [1, 2, 3, 4, 5, 6];
+const headingOptions = [
+    { value: 0, label: 'Абзац' },
+    ...headings.map((value) => ({ value, label: `Заголовок ${value}` })),
+];
 
 function includesMdxContent({ selection, doc }: EditorState, entireBlock: boolean) {
     const blockRange = entireBlock ? selection.$from.blockRange(selection.$to) : null;
@@ -56,7 +81,53 @@ function isAllowedLink(value: string) {
     return !protocol || ['http', 'https', 'mailto', 'tel'].includes(protocol);
 }
 
-function VisualToolbar({ editor, readOnly }: { editor: TiptapEditor; readOnly: boolean }) {
+function componentOpening(node: ProseMirrorNode) {
+    if (node.type.name === 'mdxComponent' || node.type.name === 'mdxInlineComponent') {
+        return node.attrs.opening as string;
+    }
+
+    if (node.type.name === 'mdxBlock' || node.type.name === 'mdxInline') {
+        const raw = node.attrs.raw as string | undefined;
+
+        if (raw && /^<[A-Za-z][\w.:-]*(?:\s|\/?>)/.test(raw) && /\/\s*>$/.test(raw)) return raw;
+    }
+
+    return undefined;
+}
+
+function selectedComponent({ selection }: EditorState) {
+    let node = selection instanceof NodeSelection ? selection.node : undefined;
+    let position = selection.from;
+    let opening = node && componentOpening(node);
+    for (let { depth } = selection.$from; !opening && depth > 0; depth -= 1) {
+        node = selection.$from.node(depth);
+        position = selection.$from.before(depth);
+        opening = componentOpening(node);
+    }
+    const sourceId = node?.attrs.sourceId;
+
+    if (!opening || typeof sourceId !== 'number') return undefined;
+
+    return { node, opening, position, sourceId };
+}
+
+function VisualToolbar({
+    editor,
+    readOnly,
+    renderHeadingSelect,
+    openAttributes,
+    hasComponents,
+    pickerOpen,
+    openPicker,
+}: {
+    editor: TiptapEditor;
+    readOnly: boolean;
+    renderHeadingSelect?: EditorProps['renderHeadingSelect'];
+    openAttributes(): void;
+    hasComponents: boolean;
+    pickerOpen: boolean;
+    openPicker(): void;
+}) {
     const [link, setLink] = useState<string | null>(null);
     const [linkError, setLinkError] = useState(false);
     const focusLinkInput = useCallback((input: HTMLInputElement | null) => input?.focus(), []);
@@ -77,6 +148,7 @@ function VisualToolbar({ editor, readOnly }: { editor: TiptapEditor; readOnly: b
             blockquote: current.isActive('blockquote'),
             code: current.isActive('code'),
             codeBlock: current.isActive('codeBlock'),
+            hasComponent: Boolean(selectedComponent(current.state)),
             protectedInline: includesMdxContent(current.state, false),
             protectedBlock: includesMdxContent(current.state, true),
             undo: current.can().undo(),
@@ -117,104 +189,180 @@ function VisualToolbar({ editor, readOnly }: { editor: TiptapEditor; readOnly: b
         return () => content.removeEventListener('keydown', handleKey);
     }, [editor, readOnly, startLink, state.jsxLink]);
 
-    const toggle = (label: React.ReactNode, title: string, pressed: boolean, action: () => void, blocked = false) => (
-        <button
-            type="button"
-            aria-label={title}
-            title={title}
-            aria-pressed={pressed}
-            disabled={readOnly || blocked}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={action}
+    const setHeading = (value: number) => {
+        if (readOnly) return;
+        const level = headings.find((heading) => heading === value);
+
+        if (level) editor.chain().focus().setHeading({ level }).run();
+        else if (value === 0) editor.chain().focus().setParagraph().run();
+    };
+
+    const toggle = (
+        icon: Parameters<typeof ActionIcon>[0]['name'],
+        title: string,
+        pressed: boolean,
+        action: () => void,
+        blocked = false,
+    ) => (
+        <ActionTooltip
+            text={`${title}${
+                (
+                    {
+                        bold: ' · Ctrl/⌘+B',
+                        italic: ' · Ctrl/⌘+I',
+                        underline: ' · Ctrl/⌘+U',
+                        link: ' · Ctrl/⌘+K',
+                    } as Record<string, string>
+                )[icon] || ''
+            }`}
         >
-            {label}
-        </button>
+            <button
+                type="button"
+                aria-label={title}
+                title={title}
+                aria-pressed={pressed}
+                disabled={readOnly || blocked}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={action}
+            >
+                <ActionIcon name={icon} />
+            </button>
+        </ActionTooltip>
     );
 
     return (
         <>
             <S.Toolbar role="group" aria-label="Форматирование MDX">
-                <select
-                    aria-label="Стиль текста"
-                    value={state.heading}
-                    disabled={readOnly}
-                    onChange={(event) => {
-                        const level = Number(event.currentTarget.value) as HeadingLevel | 0;
-
-                        if (level) editor.chain().focus().setHeading({ level }).run();
-                        else editor.chain().focus().setParagraph().run();
-                    }}
-                >
-                    <option value={0}>{state.heading === 0 ? '✓ ' : ''}Абзац</option>
-                    {headings.map((level) => (
-                        <option key={level} value={level}>
-                            {state.heading === level ? '✓ ' : ''}Заголовок {level}
-                        </option>
-                    ))}
-                </select>
-                {toggle(<strong>B</strong>, 'Жирный', state.bold, () => editor.chain().focus().toggleBold().run())}
-                {toggle(<em>I</em>, 'Курсив', state.italic, () => editor.chain().focus().toggleItalic().run())}
-                {toggle(<u>U</u>, 'Подчёркивание', state.underline, () =>
+                <ActionTooltip text="Отменить · Ctrl/⌘+Z">
+                    <button
+                        aria-label="Отменить"
+                        title="Отменить"
+                        type="button"
+                        disabled={readOnly || !state.undo}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => editor.chain().focus().undo().run()}
+                    >
+                        <ActionIcon name="undo" />
+                    </button>
+                </ActionTooltip>
+                <ActionTooltip text="Повторить · Ctrl/⌘+Shift+Z">
+                    <button
+                        aria-label="Повторить"
+                        title="Повторить"
+                        type="button"
+                        disabled={readOnly || !state.redo}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => editor.chain().focus().redo().run()}
+                    >
+                        <ActionIcon name="redo" />
+                    </button>
+                </ActionTooltip>
+                {renderHeadingSelect ? (
+                    renderHeadingSelect({
+                        value: state.heading,
+                        options: headingOptions,
+                        disabled: readOnly,
+                        onChange: setHeading,
+                    })
+                ) : (
+                    <select
+                        aria-label="Стиль текста"
+                        value={state.heading}
+                        disabled={readOnly}
+                        onChange={(event) => setHeading(Number(event.currentTarget.value))}
+                    >
+                        {headingOptions.map(({ value, label }) => (
+                            <option key={value} value={value}>
+                                {state.heading === value ? '✓ ' : ''}
+                                {label}
+                            </option>
+                        ))}
+                    </select>
+                )}
+                {toggle('bold', 'Жирный', state.bold, () => editor.chain().focus().toggleBold().run())}
+                {toggle('italic', 'Курсив', state.italic, () => editor.chain().focus().toggleItalic().run())}
+                {toggle('underline', 'Подчёркивание', state.underline, () =>
                     editor.chain().focus().toggleUnderline().run(),
                 )}
-                {toggle(<s>S</s>, 'Зачёркивание', state.strike, () => editor.chain().focus().toggleStrike().run())}
+                {toggle('strike', 'Зачёркивание', state.strike, () => editor.chain().focus().toggleStrike().run())}
                 {state.jsxLink ? (
-                    <button type="button" disabled title="Адрес ссылки в JSX редактируется в режиме кода">
-                        Ссылка
-                    </button>
+                    <ActionTooltip text="Адрес ссылки в JSX редактируется в режиме кода">
+                        <button
+                            type="button"
+                            aria-label="Ссылка"
+                            disabled
+                            title="Адрес ссылки в JSX редактируется в режиме кода"
+                        >
+                            <ActionIcon name="link" />
+                        </button>
+                    </ActionTooltip>
                 ) : (
-                    toggle('Ссылка', 'Ссылка', state.link || link !== null, startLink)
+                    toggle('link', 'Ссылка', state.link || link !== null, startLink)
                 )}
-                {toggle('• Список', 'Маркированный список', state.bulletList, () =>
+                {toggle('bullets', 'Маркированный список', state.bulletList, () =>
                     editor.chain().focus().toggleBulletList().run(),
                 )}
-                {toggle('1. Список', 'Нумерованный список', state.orderedList, () =>
+                {toggle('ordered', 'Нумерованный список', state.orderedList, () =>
                     editor.chain().focus().toggleOrderedList().run(),
                 )}
-                {toggle('Цитата', 'Цитата', state.blockquote, () => editor.chain().focus().toggleBlockquote().run())}
+                {toggle('quote', 'Цитата', state.blockquote, () => editor.chain().focus().toggleBlockquote().run())}
+                {hasComponents && (
+                    <ActionTooltip text="Вставить компонент · Ctrl+Space">
+                        <button
+                            type="button"
+                            aria-label="Вставить компонент"
+                            aria-expanded={pickerOpen}
+                            disabled={readOnly}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={openPicker}
+                        >
+                            <ActionIcon name="component" />
+                        </button>
+                    </ActionTooltip>
+                )}
+                <ActionTooltip text="Атрибуты компонента">
+                    <button
+                        type="button"
+                        aria-label="Атрибуты компонента"
+                        title="Атрибуты компонента"
+                        disabled={readOnly || !state.hasComponent}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={openAttributes}
+                    >
+                        <ActionIcon name="attributes" />
+                    </button>
+                </ActionTooltip>
                 {toggle(
-                    'Код',
+                    'code',
                     'Строчный код',
                     state.code,
                     () => editor.chain().focus().toggleCode().run(),
                     state.protectedInline,
                 )}
                 {toggle(
-                    'Блок кода',
+                    'codeBlock',
                     'Блок кода',
                     state.codeBlock,
                     () => editor.chain().focus().toggleCodeBlock().run(),
                     state.protectedBlock,
                 )}
-                <button
-                    type="button"
-                    disabled={readOnly}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
-                        const chain = editor.chain().focus().unsetAllMarks();
+                <ActionTooltip text="Очистить формат">
+                    <button
+                        aria-label="Очистить формат"
+                        title="Очистить формат"
+                        type="button"
+                        disabled={readOnly}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                            const chain = editor.chain().focus().unsetAllMarks();
 
-                        if (state.heading || state.codeBlock) chain.setParagraph();
-                        chain.run();
-                    }}
-                >
-                    Очистить формат
-                </button>
-                <button
-                    type="button"
-                    disabled={readOnly || !state.undo}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => editor.chain().focus().undo().run()}
-                >
-                    Отменить
-                </button>
-                <button
-                    type="button"
-                    disabled={readOnly || !state.redo}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => editor.chain().focus().redo().run()}
-                >
-                    Повторить
-                </button>
+                            if (state.heading || state.codeBlock) chain.setParagraph();
+                            chain.run();
+                        }}
+                    >
+                        <ActionIcon name="clear" />
+                    </button>
+                </ActionTooltip>
             </S.Toolbar>
             {link !== null && !readOnly && (
                 <S.LinkControls role="group" aria-label="Редактирование ссылки">
@@ -239,31 +387,47 @@ function VisualToolbar({ editor, readOnly }: { editor: TiptapEditor; readOnly: b
                             }
                         }}
                     />
-                    <button type="button" disabled={readOnly} onClick={applyLink}>
-                        Применить
-                    </button>
-                    {state.link && (
+                    <ActionTooltip text="Применить">
                         <button
+                            aria-label="Применить"
+                            title="Применить"
                             type="button"
                             disabled={readOnly}
+                            onClick={applyLink}
+                        >
+                            <ActionIcon name="check" />
+                        </button>
+                    </ActionTooltip>
+                    {state.link && (
+                        <ActionTooltip text="Удалить ссылку">
+                            <button
+                                aria-label="Удалить ссылку"
+                                title="Удалить ссылку"
+                                type="button"
+                                disabled={readOnly}
+                                onClick={() => {
+                                    const selection = editor.chain().focus().extendMarkRange('link');
+                                    selection.unsetLink().run();
+                                    setLink(null);
+                                }}
+                            >
+                                <ActionIcon name="unlink" />
+                            </button>
+                        </ActionTooltip>
+                    )}
+                    <ActionTooltip text="Закрыть">
+                        <button
+                            aria-label="Закрыть"
+                            title="Закрыть"
+                            type="button"
                             onClick={() => {
-                                const selection = editor.chain().focus().extendMarkRange('link');
-                                selection.unsetLink().run();
                                 setLink(null);
+                                editor.commands.focus();
                             }}
                         >
-                            Удалить ссылку
+                            <ActionIcon name="close" />
                         </button>
-                    )}
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setLink(null);
-                            editor.commands.focus();
-                        }}
-                    >
-                        Закрыть
-                    </button>
+                    </ActionTooltip>
                     {linkError && <span role="alert">Выделите текст и укажите допустимый адрес ссылки.</span>}
                 </S.LinkControls>
             )}
@@ -276,19 +440,43 @@ function VisualDocument({
     labelId,
     session,
     readOnly,
+    renderHeadingSelect,
+    attributeLanguage,
+    components,
+    sourceValue,
+    renderErrors,
     onChange,
 }: {
     name: string;
     labelId?: string;
     session: Session;
     readOnly: boolean;
+    renderHeadingSelect?: EditorProps['renderHeadingSelect'];
+    attributeLanguage?: Extension;
+    components?: MdxComponents | null;
+    sourceValue: string;
+    renderErrors: MdxRenderError[];
     onChange(source: string): void;
 }) {
     const [error, setError] = useState<string | null>(null);
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const componentNames = useMemo(
+        () =>
+            Object.keys(components ?? {})
+                .filter((componentName) => /^[A-Z][\w:-]*(?:\.[A-Za-z_$][\w$]*)*$/.test(componentName))
+                .sort((a, b) => a.localeCompare(b)),
+        [components],
+    );
+    const [attributeEdit, setAttributeEdit] = useState<{
+        source: string;
+        draft: AttributeDraft;
+        position: number;
+        sourceId: number;
+    }>();
     const lastContent = useRef<JSONContent>(session.content);
     const editor = useEditor(
         {
-            extensions: visualExtensions,
+            extensions,
             content: session.content,
             immediatelyRender: false,
             editable: !readOnly,
@@ -341,21 +529,210 @@ function VisualDocument({
     );
 
     useEffect(() => {
-        editor?.setEditable(!readOnly, false);
-    }, [editor, readOnly]);
+        editor?.setEditable(!readOnly && !attributeEdit, false);
+    }, [editor, readOnly, attributeEdit]);
+
+    useEffect(() => {
+        if (!editor || !componentNames.length) return undefined;
+        const content = editor.view.dom;
+        const openCompletion = (event: KeyboardEvent) => {
+            if (editor.isEditable && event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'Space') {
+                event.preventDefault();
+                setPickerOpen(true);
+            }
+        };
+        content.addEventListener('keydown', openCompletion);
+
+        return () => content.removeEventListener('keydown', openCompletion);
+    }, [editor, componentNames.length]);
+
+    const observedDocument = useEditorState({
+        editor,
+        selector: ({ editor: current }) => (renderErrors.length ? current?.state.doc : undefined),
+        equalityFn: (before, after) => before === after,
+    });
+    const diagnosticDocument = observedDocument ?? editor?.state.doc;
+    const diagnosticTargets = useMemo(() => {
+        if (!editor || !diagnosticDocument || !renderErrors.length) return [];
+        let projected;
+        try {
+            if (session.serialize(editor.getJSON()) === sourceValue) {
+                projected = session.projectDiagnosticSource(sourceValue);
+            }
+        } catch {
+            // Diagnostics without a visual range remain available in the list.
+        }
+
+        return resolveVisualDiagnosticTargets(sourceValue, renderErrors, projected, diagnosticDocument);
+    }, [editor, sourceValue, renderErrors, session, diagnosticDocument]);
+
+    useEffect(() => {
+        if (editor) setVisualDiagnostics(editor, diagnosticTargets);
+    }, [editor, diagnosticTargets]);
+
+    const insertComponent = (componentName: string) => {
+        if (!editor?.isEditable || !componentNames.includes(componentName)) return;
+        const { state } = editor;
+        const { $to } = state.selection;
+        const withChildren =
+            components?.[componentName]?.some((attribute) => attribute.name === CHILDREN_PROP) ?? false;
+        const blockType = state.schema.nodes[withChildren ? 'mdxComponent' : 'mdxBlock'];
+        const emptyParagraph = $to.parent.type.name === 'paragraph' && !$to.parent.content.size && $to.depth > 0;
+        const replaceEmptyParagraph =
+            emptyParagraph && $to.node(-1).canReplaceWith($to.index(-1), $to.indexAfter(-1), blockType);
+        const insertAfterParagraph =
+            emptyParagraph &&
+            !replaceEmptyParagraph &&
+            $to.node(-1).canReplaceWith($to.indexAfter(-1), $to.indexAfter(-1), blockType);
+        const inline = !replaceEmptyParagraph && !insertAfterParagraph && $to.parent.isTextblock;
+        try {
+            const component = state.schema.nodeFromJSON(session.createComponent(componentName, withChildren, inline));
+            const cursor = insertAfterParagraph ? $to.after() : $to.pos;
+            const from = replaceEmptyParagraph ? $to.before() : cursor;
+            const to = replaceEmptyParagraph ? $to.after() : from;
+            const transaction = state.tr.replaceWith(from, to, component);
+
+            if (!transaction.docChanged || transaction.doc.nodeAt(from)?.attrs.sourceId !== component.attrs.sourceId) {
+                throw new Error('Недопустимая позиция для компонента');
+            }
+            transaction.setSelection(
+                component.isAtom
+                    ? NodeSelection.create(transaction.doc, from)
+                    : TextSelection.create(transaction.doc, from + (inline ? 1 : 2)),
+            );
+            session.serialize(transaction.doc.toJSON());
+            editor.view.dispatch(closeHistory(transaction));
+            editor.view.dispatch(
+                closeHistory(editor.state.tr).setMeta('skipTrailingNode', true).setMeta('addToHistory', false),
+            );
+            setPickerOpen(false);
+            editor.commands.focus();
+        } catch {
+            setError('Здесь нельзя вставить компонент. Поставьте курсор в абзац и повторите попытку.');
+        }
+    };
+
+    const openAttributes = async () => {
+        if (!editor || readOnly) return;
+        const component = selectedComponent(editor.state);
+
+        if (!component) return;
+        const source = session.serialize(editor.getJSON());
+        const anchor = session.attributeAnchor(component.sourceId, editor.getJSON());
+        const draft = anchor && (await createAttributeDraft(source, component.opening, anchor));
+
+        if (!draft) {
+            setError('Не удалось определить границы открывающего тега.');
+
+            return;
+        }
+        setAttributeEdit({ source, draft, position: component.position, sourceId: component.sourceId });
+    };
 
     return (
         <>
-            {editor && <VisualToolbar editor={editor} readOnly={readOnly} />}
+            {editor && (
+                <VisualToolbar
+                    editor={editor}
+                    readOnly={readOnly || Boolean(attributeEdit)}
+                    renderHeadingSelect={renderHeadingSelect}
+                    openAttributes={openAttributes}
+                    hasComponents={componentNames.length > 0}
+                    pickerOpen={pickerOpen}
+                    openPicker={() => setPickerOpen((current) => !current)}
+                />
+            )}
+            {pickerOpen && componentNames.length > 0 && !readOnly && !attributeEdit && (
+                <ComponentPicker
+                    names={componentNames}
+                    onSelect={insertComponent}
+                    onClose={() => {
+                        setPickerOpen(false);
+                        editor?.commands.focus();
+                    }}
+                />
+            )}
+            {attributeEdit && editor && !readOnly && (
+                <VisualAttributesEditor
+                    draft={attributeEdit.draft}
+                    language={attributeLanguage}
+                    onClose={() => {
+                        setAttributeEdit(undefined);
+                        editor.commands.focus();
+                    }}
+                    onApply={async (source, opening) => {
+                        const { position, sourceId } = attributeEdit;
+                        const node = editor.state.doc.nodeAt(position);
+
+                        if (
+                            session.serialize(editor.getJSON()) !== attributeEdit.source ||
+                            node?.attrs.sourceId !== sourceId
+                        ) {
+                            throw new Error('MDX изменился. Откройте атрибуты заново.');
+                        }
+
+                        if (source !== attributeEdit.source) {
+                            const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
+                            const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
+                                ...node.attrs,
+                                [field]: opening,
+                            });
+                            session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
+                            editor.view.dispatch(closeHistory(transaction));
+                        }
+                        setAttributeEdit(undefined);
+                        editor.commands.focus();
+                    }}
+                />
+            )}
             {error && (
                 <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
             )}
             <EditorContent editor={editor} />
+            {editor && diagnosticTargets.length > 0 && (
+                <S.Diagnostics>
+                    <summary>Замечания предпросмотра ({diagnosticTargets.length})</summary>
+                    <ul className="mdx-visual-diagnostic-list">
+                        {diagnosticTargets.map((target, index) => {
+                            const message = `${target.line ? `Строка ${target.line}. ` : ''}${
+                                target.error.message || target.error.reason || 'Ошибка MDX'
+                            }`;
+
+                            return (
+                                <li key={index}>
+                                    {target.from === undefined ? (
+                                        message
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className="mdx-visual-diagnostic-action"
+                                            onClick={() => revealVisualDiagnostic(editor, target)}
+                                        >
+                                            {message}
+                                        </button>
+                                    )}
+                                </li>
+                            );
+                        })}
+                    </ul>
+                </S.Diagnostics>
+            )}
         </>
     );
 }
 
-export function VisualEditor({ name, labelId, value, readOnly, onChange, onImportError }: Props) {
+export function VisualEditor({
+    name,
+    labelId,
+    value,
+    readOnly,
+    onChange,
+    onImportError,
+    renderHeadingSelect,
+    attributeLanguage,
+    components,
+    renderErrors,
+}: Props) {
     const [loaded, setLoaded] = useState<{ source: string; session: Session } | null>(null);
     const lastEmitted = useRef<string | null>(null);
 
@@ -388,6 +765,11 @@ export function VisualEditor({ name, labelId, value, readOnly, onChange, onImpor
                     labelId={labelId}
                     session={loaded.session}
                     readOnly={readOnly}
+                    renderHeadingSelect={renderHeadingSelect}
+                    attributeLanguage={attributeLanguage}
+                    components={components}
+                    sourceValue={value}
+                    renderErrors={renderErrors}
                     onChange={(source) => {
                         if (source === (lastEmitted.current ?? loaded.source)) return;
                         lastEmitted.current = source;

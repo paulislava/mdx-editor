@@ -1,9 +1,11 @@
 /* eslint @typescript-eslint/no-use-before-define: ["error", { "functions": false }] */
 // MDX projection and serialization use mutually recursive functions.
 import { getSchema, type JSONContent } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 
 import { visualExtensions } from './extensions';
 import { serializeVisualDocument } from './serialize';
+import { openingTagEnd } from './attributeSource';
 
 const loadVisualParser = () => import('@paulislava/mdx-editor-frontend/visual-parser');
 export type VisualMdxNode = ReturnType<Awaited<ReturnType<typeof loadVisualParser>>['parseVisualMdx']>;
@@ -11,6 +13,10 @@ export type VisualMdxNode = ReturnType<Awaited<ReturnType<typeof loadVisualParse
 export type VisualSession = {
     content: JSONContent;
     serialize(doc: JSONContent): string;
+    projectDiagnosticSource(source: string): { doc: ProseMirrorNode; blocks: ReadonlyMap<number, SourceRange> };
+    createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
+    attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
+    acceptAttributeEdit(sourceId: number, opening: string, doc: JSONContent, expectedSource: string): void;
 };
 
 export type SourceRange = { start: number; end: number };
@@ -180,7 +186,11 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
     function component(ast: VisualMdxNode, isInline: boolean): JSONContent {
         const { start, end } = range(ast);
         const lastAttr = ast.attributes?.[ast.attributes.length - 1];
-        const openingEnd = source.indexOf('>', lastAttr ? range(lastAttr).end : start + 1) + 1;
+        const openingEnd = openingTagEnd(
+            source,
+            start,
+            lastAttr ? range(lastAttr).end : start + (ast.name?.length ?? 0) + 1,
+        );
 
         if (openingEnd <= start || openingEnd > end) return unsupported(ast.type);
         const opening = source.slice(start, openingEnd);
@@ -272,7 +282,42 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
     }
 
     function blockChildren(children: VisualMdxNode[] = [], requireParagraph = false): JSONContent[] {
-        const content = children.map(block);
+        const content: JSONContent[] = [];
+        const bareBreak = (node: VisualMdxNode) =>
+            node.type === 'mdxJsxFlowElement' &&
+            node.name === 'br' &&
+            !node.attributes?.length &&
+            raw(node).endsWith('/>');
+
+        for (let index = 0; index < children.length; index += 1) {
+            const first = children[index];
+
+            if (!bareBreak(first)) {
+                content.push(block(first));
+            } else {
+                const breaks: JSONContent[] = [{ type: 'hardBreak' }];
+                let last = first;
+                // A paragraph containing only soft breaks is read as JSX flow elements by MDX.
+                // Consecutive breaks on one source line belong to the same visual paragraph.
+                while (index + 1 < children.length && bareBreak(children[index + 1])) {
+                    const next = children[index + 1];
+
+                    if (/[\r\n]/.test(source.slice(last.position.end.offset, next.position.start.offset))) break;
+                    breaks.push({ type: 'hardBreak' });
+                    last = next;
+                    index += 1;
+                }
+                content.push(
+                    remember(
+                        {
+                            type: 'paragraph',
+                            position: { start: first.position.start, end: last.position.end },
+                        },
+                        { type: 'paragraph', content: breaks },
+                    ),
+                );
+            }
+        }
 
         if (requireParagraph && (!content.length || content[0].type !== 'paragraph')) {
             content.unshift({ type: 'paragraph' });
@@ -363,11 +408,15 @@ const protectedTypes = new Set([
     'image',
 ]);
 
-function protectedStructure(node: JSONContent): unknown[] {
-    const descendants = node.content?.flatMap(protectedStructure) ?? [];
+function protectedStructure(
+    node: JSONContent,
+    canonical = (child: JSONContent) => child.attrs,
+    isNew = (_child: JSONContent) => false,
+): unknown[] {
+    const descendants = node.content?.flatMap((child) => protectedStructure(child, canonical, isNew)) ?? [];
 
-    if (!protectedTypes.has(node.type)) return descendants;
-    const attrs = { ...node.attrs };
+    if (!protectedTypes.has(node.type) || isNew(node)) return descendants;
+    const attrs = { ...canonical(node) };
     delete attrs.sourceId;
 
     return [[node.type, attrs, descendants]];
@@ -439,9 +488,99 @@ export async function createVisualSession(source: string): Promise<VisualSession
         node.content?.forEach(rememberOriginal);
     }
     rememberOriginal(content);
+    const approvedOpenings = new Map<number, Set<string>>();
+    const newComponents = new Map<number, JSONContent>();
+    let inspected: { source: string; doc: ProseMirrorNode; blocks: Map<number, SourceBlock> } = {
+        source,
+        doc: original,
+        blocks: context.blocks,
+    };
+    const reproject = (current: string) => {
+        if (inspected.source === current) return inspected;
+        const location = {
+            ...context,
+            source: current,
+            blocks: new Map<number, SourceBlock>(),
+            spans: new Map<number, SourceSpan>(),
+        };
+        const doc = schema.nodeFromJSON(projection(location, parse(current)));
+        doc.check();
 
-    return {
+        return { source: current, doc, blocks: location.blocks };
+    };
+    const canonicalAttributes = (node: JSONContent) => {
+        const id = node.attrs?.sourceId;
+        const previous = context.blocks.get(id)?.original?.attrs ?? newComponents.get(id)?.attrs;
+
+        if (!previous) return node.attrs;
+        const field = typeof previous.opening === 'string' ? 'opening' : 'raw';
+        const next = node.attrs?.[field];
+
+        return approvedOpenings.get(id)?.has(next) ? { ...node.attrs, [field]: previous[field] } : node.attrs;
+    };
+    const session: VisualSession = {
         content: original.toJSON(),
+        projectDiagnosticSource: reproject,
+        createComponent(name, withChildren, inline = false) {
+            if (!/^[A-Z][\w:-]*(?:\.[A-Za-z_$][\w$]*)*$/.test(name)) throw new Error('Некорректное имя компонента');
+            const sourceId = -newComponents.size - 1;
+            const component: JSONContent = withChildren
+                ? {
+                      type: inline ? 'mdxInlineComponent' : 'mdxComponent',
+                      attrs: { name, opening: `<${name}>`, closing: `</${name}>`, sourceId },
+                      content: inline ? [] : [{ type: 'paragraph' }],
+                  }
+                : {
+                      type: inline ? 'mdxInline' : 'mdxBlock',
+                      attrs: { raw: `<${name} />`, label: `<${name} />`, sourceId },
+                  };
+            const normalized = schema.nodeFromJSON(component).toJSON();
+            newComponents.set(sourceId, normalized);
+
+            return schema.nodeFromJSON(component).toJSON();
+        },
+        attributeAnchor(sourceId, doc) {
+            if (doc) {
+                const current = session.serialize(doc);
+                const location = reproject(current);
+                // The serializer has already verified that the two document trees are semantically equal.
+                const trackedNodes = (node: JSONContent): JSONContent[] => [
+                    ...(protectedTypes.has(node.type) ? [node] : []),
+                    ...(node.content ?? []).flatMap(trackedNodes),
+                ];
+                const index = trackedNodes(doc).findIndex((node) => node.attrs?.sourceId === sourceId);
+                const counterpart = trackedNodes(location.doc.toJSON())[index];
+                const tracked = location.blocks.get(counterpart?.attrs?.sourceId);
+
+                if (!tracked || !['mdxJsxFlowElement', 'mdxJsxTextElement'].includes(tracked.ast.type)) {
+                    return undefined;
+                }
+
+                return { source: current, offset: tracked.start };
+            }
+            const tracked = context.blocks.get(sourceId);
+
+            if (!tracked || !['mdxJsxFlowElement', 'mdxJsxTextElement'].includes(tracked.ast.type)) return undefined;
+
+            return { source, offset: tracked.start };
+        },
+        acceptAttributeEdit(sourceId, opening, doc, expectedSource) {
+            if (!newComponents.has(sourceId) && !session.attributeAnchor(sourceId)) {
+                throw new Error('Компонент больше недоступен.');
+            }
+            const approved = approvedOpenings.get(sourceId) ?? new Set<string>();
+            const alreadyApproved = approved.has(opening);
+            approved.add(opening);
+            approvedOpenings.set(sourceId, approved);
+            try {
+                if (session.serialize(doc) !== expectedSource) {
+                    throw new Error('Не удалось сохранить границы открывающего тега.');
+                }
+            } catch (error) {
+                if (!alreadyApproved) approved.delete(opening);
+                throw error;
+            }
+        },
         serialize(doc) {
             const edited = schema.nodeFromJSON(doc);
             edited.check();
@@ -450,27 +589,38 @@ export async function createVisualSession(source: string): Promise<VisualSession
             const json: JSONContent = edited.toJSON();
             checkFormatting(json);
 
-            if (JSON.stringify(protectedStructure(json)) !== protectedOriginal) {
+            const seenNew = new Set<number>();
+            const isNew = (node: JSONContent) => {
+                const id = node.attrs?.sourceId;
+                const inserted = newComponents.get(id);
+
+                if (
+                    !inserted ||
+                    seenNew.has(id) ||
+                    node.type !== inserted.type ||
+                    JSON.stringify(canonicalAttributes(node)) !== JSON.stringify(inserted.attrs)
+                ) {
+                    return false;
+                }
+                seenNew.add(id);
+
+                return true;
+            };
+
+            if (JSON.stringify(protectedStructure(json, canonicalAttributes, isNew)) !== protectedOriginal) {
                 throw new Error('Компоненты, выражения и комментарии можно изменить в исходном MDX');
             }
             const expected = JSON.stringify(semanticDocument(json));
             for (const mode of ['preserve', 'markdown', 'jsx'] as const) {
                 const result = serializeVisualDocument(context, content, json, mode);
                 try {
-                    const reparsed = schema.nodeFromJSON(
-                        projection(
-                            {
-                                ...context,
-                                source: result,
-                                blocks: new Map(),
-                                spans: new Map(),
-                            },
-                            parse(result),
-                        ),
-                    );
-                    reparsed.check();
+                    const candidate = reproject(result);
 
-                    if (JSON.stringify(semanticDocument(reparsed.toJSON())) === expected) return result;
+                    if (JSON.stringify(semanticDocument(candidate.doc.toJSON())) === expected) {
+                        inspected = candidate;
+
+                        return result;
+                    }
                 } catch {
                     // A source splice can change Markdown delimiters at the edited boundary.
                 }
@@ -478,4 +628,6 @@ export async function createVisualSession(source: string): Promise<VisualSession
             throw new Error('Эту правку можно сохранить в исходном MDX');
         },
     };
+
+    return session;
 }

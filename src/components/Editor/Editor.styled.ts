@@ -5,6 +5,12 @@ import CodeMirrorCore, { type ReactCodeMirrorProps, type ReactCodeMirrorRef } fr
 export const Container = styled.div`
     font-size: 14px;
 
+    && :is(button, [role='combobox'], input, select, summary, a):focus-visible,
+    && [role='combobox']:focus-within {
+        outline: none;
+        box-shadow: inset 0 0 0 1px ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
+
     .cm-autofix-change {
         background: rgba(255, 213, 79, 0.3);
         border-bottom: 2px solid #ffd54f;
@@ -109,7 +115,7 @@ export const Label = styled.label`
     color: rgb(51, 55, 64);
 `;
 
-export const Buttons = styled.div<{ $aligned?: boolean }>`
+export const Buttons = styled.div<{ $aligned?: boolean; $flush?: boolean }>`
     padding-inline: ${({ $aligned }) => ($aligned ? '0' : '50px 13px')};
     display: flex;
     flex-flow: row wrap;
@@ -117,7 +123,26 @@ export const Buttons = styled.div<{ $aligned?: boolean }>`
     width: 100%;
     box-sizing: border-box;
     justify-content: space-between;
+    align-items: flex-end;
     position: relative;
+
+    ${({ $flush }) =>
+        $flush &&
+        css`
+            &&& [role='combobox'],
+            &&& [data-mdx-toolbar-action] {
+                border-radius: 0;
+                border-bottom-width: 0;
+                box-sizing: border-box;
+                height: 36px;
+                min-height: 36px;
+            }
+        `}
+
+    && [role='combobox']:hover:not([aria-disabled='true']):not(:disabled) {
+        background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
+        border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
 `;
 
 export const ButtonsGroup = styled.div<{ $end?: boolean }>`
@@ -130,20 +155,20 @@ export const ButtonsGroup = styled.div<{ $end?: boolean }>`
         css`
             margin-inline-start: auto;
             justify-content: flex-end;
-            align-items: center;
+            align-items: flex-end;
         `}
 `;
 
-export const ActionButton = styled.div<{ $disabled?: boolean }>`
-    background: #545b62;
-    color: #fff;
+export const ActionButton = styled.div.attrs<{ 'data-mdx-toolbar-action'?: string }>({
+    'data-mdx-toolbar-action': '',
+})<{ $disabled?: boolean }>`
+    background: ${({ theme }) => theme.colors?.neutral0 || '#fff'};
+    color: ${({ theme }) => theme.colors?.neutral800 || '#32324d'};
     text-align: center;
     padding: 8px;
-    border-radius: 8px;
+    border-radius: 4px 4px 0 0;
     cursor: pointer;
-    border: none;
-    border-bottom-right-radius: 0;
-    border-bottom-left-radius: 0;
+    border: 1px solid ${({ theme }) => theme.colors?.neutral200 || '#c0c0cf'};
     min-width: 32px;
     min-height: 32px;
     display: flex;
@@ -157,6 +182,11 @@ export const ActionButton = styled.div<{ $disabled?: boolean }>`
             cursor: not-allowed;
             pointer-events: none;
         `}
+
+    &:hover:not(:disabled) {
+        background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
+        border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
 `;
 
 export const BigActionButton = styled(ActionButton)<{
@@ -172,14 +202,21 @@ export const BigActionButton = styled(ActionButton)<{
     ${({ $hasErrors }) =>
         $hasErrors &&
         css`
-            background: #18753c;
+            background: ${({ theme }) => theme.colors?.success100 || '#eafbe7'};
+            border-color: ${({ theme }) => theme.colors?.success600 || '#328048'};
+            color: ${({ theme }) => theme.colors?.success700 || '#2f6846'};
+
+            &:hover:not(:disabled) {
+                background: ${({ theme }) => theme.colors?.success200 || '#c6f0c2'};
+                border-color: ${({ theme }) => theme.colors?.success700 || '#2f6846'};
+            }
         `}
 
     ${({ $open: $isOpen }) =>
         $isOpen &&
         css`
-            background: #f5f5f5;
-            color: #6c6c6c;
+            background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
+            border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
         `}
 
     ${({ $loading }) =>
@@ -193,11 +230,13 @@ export const BigActionButton = styled(ActionButton)<{
 export const ActionSpinner = styled(Spinner)`
     width: 16px;
     height: 16px;
-    border: 2px solid rgb(255 255 255 / 35%);
+    border: 2px solid color-mix(in srgb, currentColor 35%, transparent);
     border-top-color: currentColor;
 `;
 
-export const ModeToggle = styled.button`
+export const ModeToggle = styled.button.attrs<{ 'data-mdx-toolbar-action'?: string }>({
+    'data-mdx-toolbar-action': '',
+})`
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -210,21 +249,21 @@ export const ModeToggle = styled.button`
     border-radius: 4px;
     cursor: pointer;
 
+    &:disabled {
+        cursor: not-allowed;
+        opacity: 0.6;
+    }
+
+    &:hover:not(:disabled):not([aria-pressed='true']) {
+        background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
+        border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
+
     &[aria-pressed='true'] {
         color: #fff;
         background: ${({ theme }) => theme.colors?.buttonPrimary600 || '#4945ff'};
         border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
         border-radius: 0;
         box-shadow: inset 0 2px 4px rgb(0 0 0 / 24%);
-    }
-
-    &:focus-visible {
-        outline: 2px solid ${({ theme }) => theme.colors?.primary700 || '#271fe0'};
-        outline-offset: 2px;
-    }
-
-    &:disabled {
-        cursor: not-allowed;
-        opacity: 0.6;
     }
 `;

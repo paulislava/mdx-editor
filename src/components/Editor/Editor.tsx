@@ -18,6 +18,7 @@ import { PreviewPopupButton } from '../PreviewPopup/PreviewPopupButton';
 import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
 import { VisualEditor } from '../VisualEditor/VisualEditor';
 
+import { ActionTooltip } from './ActionTooltip';
 import { EditorErrorDialog } from './EditorErrorDialog';
 import { ActionIcon } from './ActionIcon';
 import * as S from './Editor.styled';
@@ -41,6 +42,7 @@ const EditorInner: FC<EditorProps> = ({
     defaultVisualMode = false,
     onVisualModeChange,
     visualLabelId,
+    renderHeadingSelect,
     keys,
 }) => {
     const onEditorChange = useCallback(
@@ -148,6 +150,17 @@ const EditorInner: FC<EditorProps> = ({
         return [tags, nestedAttrs];
     }, [components]);
 
+    const mdxLanguage = useMemo(
+        () =>
+            html({
+                selfClosingTags: true,
+                extraTags,
+                extraGlobalAttributes: { className: null },
+                nestedAttributes,
+            }),
+        [extraTags, nestedAttributes],
+    );
+
     const formatHandler = useCallback(() => {
         if (value && !isFixing && !disabled) {
             formatText(value).then(onEditorChange);
@@ -171,14 +184,7 @@ const EditorInner: FC<EditorProps> = ({
             highlightChanges,
             changesDataField,
             changesHoverTooltip,
-            html({
-                selfClosingTags: true,
-                extraTags,
-                extraGlobalAttributes: {
-                    className: null,
-                },
-                nestedAttributes,
-            }),
+            mdxLanguage,
             htmlLanguage.data.of({
                 autocomplete: completions,
                 commentTokens: {
@@ -217,7 +223,7 @@ const EditorInner: FC<EditorProps> = ({
                 },
             ]),
         ],
-        [adapter, fixError, extraTags, formatHandler, autoFixHandler, nestedAttributes, renderLinter],
+        [adapter, fixError, mdxLanguage, formatHandler, autoFixHandler, renderLinter],
     );
 
     const onChooseFragment = useCallback(
@@ -333,126 +339,136 @@ const EditorInner: FC<EditorProps> = ({
     return (
         <S.Container>
             <S.Label htmlFor={name}>{label}</S.Label>
-            <S.Buttons $aligned={visualModeEnabled}>
+            <S.Buttons $aligned={visualModeEnabled} $flush={isVisual}>
                 <S.ButtonsGroup>
                     {visualModeEnabled && (
-                        <S.ModeToggle
-                            type="button"
-                            aria-label="Визуальный режим"
-                            aria-pressed={isVisual}
-                            title="Визуальный режим"
-                            disabled={isFixing}
-                            onClick={() => {
-                                setVisualError(null);
-                                setVisualMode(!isVisual);
-                                onVisualModeChange?.(!isVisual);
-                            }}
-                        >
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <rect
-                                    x="3"
-                                    y="4"
-                                    width="18"
-                                    height="16"
-                                    rx="2"
-                                    stroke="currentColor"
-                                    strokeWidth="1.75"
-                                />
-                                <path
-                                    d="M3 8.5h18M6.5 12h5m-2.5 0v4.5m5-4h3.5m-3.5 3h3.5"
-                                    stroke="currentColor"
-                                    strokeWidth="1.5"
-                                    strokeLinecap="round"
-                                />
-                            </svg>
-                        </S.ModeToggle>
+                        <ActionTooltip text="Визуальный режим">
+                            <S.ModeToggle
+                                type="button"
+                                aria-label="Визуальный режим"
+                                aria-pressed={isVisual}
+                                title="Визуальный режим"
+                                disabled={isFixing}
+                                onClick={() => {
+                                    setVisualError(null);
+                                    setVisualMode(!isVisual);
+                                    onVisualModeChange?.(!isVisual);
+                                }}
+                            >
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                    <rect
+                                        x="3"
+                                        y="4"
+                                        width="18"
+                                        height="16"
+                                        rx="2"
+                                        stroke="currentColor"
+                                        strokeWidth="1.75"
+                                    />
+                                    <path
+                                        d="M3 8.5h18M6.5 12h5m-2.5 0v4.5m5-4h3.5m-3.5 3h3.5"
+                                        stroke="currentColor"
+                                        strokeWidth="1.5"
+                                        strokeLinecap="round"
+                                    />
+                                </svg>
+                            </S.ModeToggle>
+                        </ActionTooltip>
                     )}
                     {!isVisual && (
                         <>
-                            <S.ActionButton
-                                as="button"
-                                type="button"
-                                aria-label="Жирный"
-                                title="Жирный"
-                                onClick={onClickBold}
-                                disabled={isFixing || !!disabled}
-                                $disabled={isFixing || !!disabled}
-                            >
-                                <svg
-                                    xmlns="http://www.w3.org/2000/svg"
-                                    viewBox="0 0 32 32"
-                                    width="16"
-                                    height="16"
-                                    fill="currentColor"
-                                    aria-hidden="true"
-                                    focusable="false"
+                            <ActionTooltip text="Жирный">
+                                <S.ActionButton
+                                    as="button"
+                                    type="button"
+                                    aria-label="Жирный"
+                                    title="Жирный"
+                                    onClick={onClickBold}
+                                    disabled={isFixing || !!disabled}
+                                    $disabled={isFixing || !!disabled}
                                 >
-                                    <path d="M22.135 14.308A6.001 6.001 0 0 0 17.5 4.5H9A1.5 1.5 0 0 0 7.5 6v19A1.5 1.5 0 0 0 9 26.5h10a6.5 6.5 0 0 0 3.135-12.192M10.5 7.5h7a3 3 0 0 1 0 6h-7zm8.5 16h-8.5v-7H19a3.5 3.5 0 1 1 0 7" />
-                                </svg>
-                            </S.ActionButton>
-                            <S.ActionButton
-                                as="button"
-                                type="button"
-                                aria-label="Курсив"
-                                title="Курсив"
-                                onClick={onClickItalic}
-                                disabled={isFixing || !!disabled}
-                                $disabled={isFixing || !!disabled}
-                            >
-                                <svg
-                                    xmlns="http://www.w3.org/2000/svg"
-                                    viewBox="0 0 32 32"
-                                    width="16"
-                                    height="16"
-                                    fill="currentColor"
-                                    aria-hidden="true"
-                                    focusable="false"
+                                    <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        viewBox="0 0 32 32"
+                                        width="16"
+                                        height="16"
+                                        fill="currentColor"
+                                        aria-hidden="true"
+                                        focusable="false"
+                                    >
+                                        <path d="M22.135 14.308A6.001 6.001 0 0 0 17.5 4.5H9A1.5 1.5 0 0 0 7.5 6v19A1.5 1.5 0 0 0 9 26.5h10a6.5 6.5 0 0 0 3.135-12.192M10.5 7.5h7a3 3 0 0 1 0 6h-7zm8.5 16h-8.5v-7H19a3.5 3.5 0 1 1 0 7" />
+                                    </svg>
+                                </S.ActionButton>
+                            </ActionTooltip>
+                            <ActionTooltip text="Курсив">
+                                <S.ActionButton
+                                    as="button"
+                                    type="button"
+                                    aria-label="Курсив"
+                                    title="Курсив"
+                                    onClick={onClickItalic}
+                                    disabled={isFixing || !!disabled}
+                                    $disabled={isFixing || !!disabled}
                                 >
-                                    <path d="M25.5 7A1.5 1.5 0 0 1 24 8.5h-3.919l-5 15H18a1.5 1.5 0 1 1 0 3H8a1.5 1.5 0 1 1 0-3h3.919l5-15H14a1.5 1.5 0 0 1 0-3h10A1.5 1.5 0 0 1 25.5 7" />
-                                </svg>
-                            </S.ActionButton>
-                            <S.ActionButton
-                                as="button"
-                                type="button"
-                                aria-label="Подчёркивание"
-                                title="Подчёркивание"
-                                onClick={onClickUnderline}
-                                disabled={isFixing || !!disabled}
-                                $disabled={isFixing || !!disabled}
-                            >
-                                <svg
-                                    xmlns="http://www.w3.org/2000/svg"
-                                    viewBox="0 0 32 32"
-                                    width="16"
-                                    height="16"
-                                    fill="currentColor"
-                                    aria-hidden="true"
-                                    focusable="false"
+                                    <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        viewBox="0 0 32 32"
+                                        width="16"
+                                        height="16"
+                                        fill="currentColor"
+                                        aria-hidden="true"
+                                        focusable="false"
+                                    >
+                                        <path d="M25.5 7A1.5 1.5 0 0 1 24 8.5h-3.919l-5 15H18a1.5 1.5 0 1 1 0 3H8a1.5 1.5 0 1 1 0-3h3.919l5-15H14a1.5 1.5 0 0 1 0-3h10A1.5 1.5 0 0 1 25.5 7" />
+                                    </svg>
+                                </S.ActionButton>
+                            </ActionTooltip>
+                            <ActionTooltip text="Подчёркивание">
+                                <S.ActionButton
+                                    as="button"
+                                    type="button"
+                                    aria-label="Подчёркивание"
+                                    title="Подчёркивание"
+                                    onClick={onClickUnderline}
+                                    disabled={isFixing || !!disabled}
+                                    $disabled={isFixing || !!disabled}
                                 >
-                                    <path d="M25.5 28a1.5 1.5 0 0 1-1.5 1.5H8a1.5 1.5 0 1 1 0-3h16a1.5 1.5 0 0 1 1.5 1.5M16 24.5a8.51 8.51 0 0 0 8.5-8.5V7a1.5 1.5 0 1 0-3 0v9a5.5 5.5 0 0 1-11 0V7a1.5 1.5 0 1 0-3 0v9a8.51 8.51 0 0 0 8.5 8.5" />
-                                </svg>
-                            </S.ActionButton>
-                            <S.ActionButton
-                                as="button"
-                                type="button"
-                                aria-label="Ссылка"
-                                title="Ссылка"
-                                onClick={onClickLink}
-                                disabled={isFixing || !!disabled}
-                                $disabled={isFixing || !!disabled}
-                            >
-                                <svg
-                                    xmlns="http://www.w3.org/2000/svg"
-                                    viewBox="0 0 32 32"
-                                    width="16"
-                                    height="16"
-                                    fill="currentColor"
-                                    aria-hidden="true"
-                                    focusable="false"
+                                    <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        viewBox="0 0 32 32"
+                                        width="16"
+                                        height="16"
+                                        fill="currentColor"
+                                        aria-hidden="true"
+                                        focusable="false"
+                                    >
+                                        <path d="M25.5 28a1.5 1.5 0 0 1-1.5 1.5H8a1.5 1.5 0 1 1 0-3h16a1.5 1.5 0 0 1 1.5 1.5M16 24.5a8.51 8.51 0 0 0 8.5-8.5V7a1.5 1.5 0 1 0-3 0v9a5.5 5.5 0 0 1-11 0V7a1.5 1.5 0 1 0-3 0v9a8.51 8.51 0 0 0 8.5 8.5" />
+                                    </svg>
+                                </S.ActionButton>
+                            </ActionTooltip>
+                            <ActionTooltip text="Ссылка">
+                                <S.ActionButton
+                                    as="button"
+                                    type="button"
+                                    aria-label="Ссылка"
+                                    title="Ссылка"
+                                    onClick={onClickLink}
+                                    disabled={isFixing || !!disabled}
+                                    $disabled={isFixing || !!disabled}
                                 >
-                                    <path d="M17.046 23.441a1.5 1.5 0 0 1 0 2.125l-.742.743a7.502 7.502 0 1 1-10.61-10.61l3.015-3.014A7.5 7.5 0 0 1 19 12.375a1.506 1.506 0 0 1-2 2.25 4.5 4.5 0 0 0-6.171.184l-3.013 3.01a4.5 4.5 0 0 0 6.365 6.365l.743-.743a1.5 1.5 0 0 1 2.122 0m9.26-17.75a7.51 7.51 0 0 0-10.61 0l-.742.743a1.503 1.503 0 1 0 2.125 2.125l.742-.743a4.5 4.5 0 0 1 6.365 6.365l-3.014 3.015a4.5 4.5 0 0 1-6.172.179 1.506 1.506 0 1 0-2 2.25 7.5 7.5 0 0 0 10.288-.304l3.014-3.014a7.51 7.51 0 0 0 .004-10.613z" />
-                                </svg>
-                            </S.ActionButton>
+                                    <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        viewBox="0 0 32 32"
+                                        width="16"
+                                        height="16"
+                                        fill="currentColor"
+                                        aria-hidden="true"
+                                        focusable="false"
+                                    >
+                                        <path d="M17.046 23.441a1.5 1.5 0 0 1 0 2.125l-.742.743a7.502 7.502 0 1 1-10.61-10.61l3.015-3.014A7.5 7.5 0 0 1 19 12.375a1.506 1.506 0 0 1-2 2.25 4.5 4.5 0 0 0-6.171.184l-3.013 3.01a4.5 4.5 0 0 0 6.365 6.365l.743-.743a1.5 1.5 0 0 1 2.122 0m9.26-17.75a7.51 7.51 0 0 0-10.61 0l-.742.743a1.503 1.503 0 1 0 2.125 2.125l.742-.743a4.5 4.5 0 0 1 6.365 6.365l-3.014 3.015a4.5 4.5 0 0 1-6.172.179 1.506 1.506 0 1 0-2 2.25 7.5 7.5 0 0 0 10.288-.304l3.014-3.014a7.51 7.51 0 0 0 .004-10.613z" />
+                                    </svg>
+                                </S.ActionButton>
+                            </ActionTooltip>
                         </>
                     )}
                 </S.ButtonsGroup>
@@ -462,34 +478,38 @@ const EditorInner: FC<EditorProps> = ({
                     aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
                 >
                     {adapter && (
+                        <ActionTooltip text="Исправить MDX · Ctrl/⌘+Shift+F">
+                            <S.BigActionButton
+                                as="button"
+                                type="button"
+                                aria-label={visualModeEnabled ? autoFixLabel : undefined}
+                                title={visualModeEnabled ? 'Исправить MDX' : undefined}
+                                aria-busy={isFixing}
+                                disabled={isFixing || !!disabled}
+                                onClick={autoFixHandler}
+                                $hasErrors={hasMdxErrors}
+                                $loading={isFixing}
+                                $disabled={isFixing || !!disabled}
+                                $compact={visualModeEnabled}
+                            >
+                                {visualModeEnabled ? autoFixIcon : autoFixLabel}
+                            </S.BigActionButton>
+                        </ActionTooltip>
+                    )}
+                    <ActionTooltip text={isVisual ? 'Форматировать MDX' : 'Форматировать MDX · Ctrl/⌘+H'}>
                         <S.BigActionButton
                             as="button"
                             type="button"
-                            aria-label={visualModeEnabled ? autoFixLabel : undefined}
-                            title={visualModeEnabled ? 'Исправить MDX' : undefined}
-                            aria-busy={isFixing}
+                            aria-label={visualModeEnabled ? 'Форматировать' : undefined}
+                            title={visualModeEnabled ? 'Форматировать MDX' : undefined}
+                            onClick={formatHandler}
                             disabled={isFixing || !!disabled}
-                            onClick={autoFixHandler}
-                            $hasErrors={hasMdxErrors}
-                            $loading={isFixing}
                             $disabled={isFixing || !!disabled}
                             $compact={visualModeEnabled}
                         >
-                            {visualModeEnabled ? autoFixIcon : autoFixLabel}
+                            {visualModeEnabled ? <ActionIcon name="format" /> : 'Форматировать'}
                         </S.BigActionButton>
-                    )}
-                    <S.BigActionButton
-                        as="button"
-                        type="button"
-                        aria-label={visualModeEnabled ? 'Форматировать' : undefined}
-                        title={visualModeEnabled ? 'Форматировать MDX' : undefined}
-                        onClick={formatHandler}
-                        disabled={isFixing || !!disabled}
-                        $disabled={isFixing || !!disabled}
-                        $compact={visualModeEnabled}
-                    >
-                        {visualModeEnabled ? <ActionIcon name="format" /> : 'Форматировать'}
-                    </S.BigActionButton>
+                    </ActionTooltip>
                     {!isVisual && <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />}
                     <PreviewPopupButton
                         keys={keys}
@@ -552,6 +572,10 @@ const EditorInner: FC<EditorProps> = ({
                             }}
                             readOnly={!!disabled || isFixing}
                             onImportError={handleVisualError}
+                            renderHeadingSelect={renderHeadingSelect}
+                            attributeLanguage={mdxLanguage}
+                            components={components}
+                            renderErrors={renderErrors}
                         />
                     </div>
                 )}
@@ -561,14 +585,26 @@ const EditorInner: FC<EditorProps> = ({
                     </S.Loader>
                 )}
             </S.EditorContainer>
-            {!isVisual && (
-                <S.KeysText>
-                    <S.KeysLabel>Сочетания клавиш</S.KeysLabel>
-                    <div>Control+Space (Cmd+K на macOS) — автодополнение тегов и атрибутов</div>
-                    <div>Control+H (Cmd+H на macOS) — форматировать содержимое</div>
-                    {adapter && <div>Control+Shift+F (Cmd+Shift+F на macOS) — автоисправление через GigaChat</div>}
-                </S.KeysText>
-            )}
+            <S.KeysText>
+                <S.KeysLabel>Сочетания клавиш</S.KeysLabel>
+                {isVisual ? (
+                    <>
+                        <div>Control+B, Control+I, Control+U (Cmd на macOS) — жирный, курсив и подчёркивание</div>
+                        <div>Control+K (Cmd+K на macOS) — добавить или изменить ссылку</div>
+                        {!!components && Object.keys(components).length > 0 && (
+                            <div>Control+Space — автодополнение компонентов</div>
+                        )}
+                        <div>Control+Z, Control+Shift+Z (Cmd на macOS) — отменить и повторить</div>
+                    </>
+                ) : (
+                    <>
+                        <div>Control+Space (Cmd+K на macOS) — автодополнение тегов и атрибутов</div>
+                        <div>Control+H (Cmd+H на macOS) — форматировать содержимое</div>
+                        <div>Control+J (Cmd+J на macOS) — перейти к следующему полю фрагмента</div>
+                    </>
+                )}
+                {adapter && <div>Control+Shift+F (Cmd+Shift+F на macOS) — автоисправление через GigaChat</div>}
+            </S.KeysText>
         </S.Container>
     );
 };

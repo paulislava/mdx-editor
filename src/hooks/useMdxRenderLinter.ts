@@ -13,6 +13,7 @@ type Position = {
 };
 
 export type { MdxRenderError } from '../components/Editor/Editor.types';
+const noRenderErrors: MdxRenderError[] = [];
 
 const isRenderError = (error: unknown): error is MdxRenderError =>
     !!error && typeof error === 'object' && ('message' in error || 'reason' in error);
@@ -70,9 +71,16 @@ export const useMdxRenderLinter = (
     onFixError?: (error: MdxRenderError) => void,
     previewUrl?: string,
 ) => {
-    const [renderErrors, setRenderErrors] = useState<MdxRenderError[]>([]);
+    const [report, setReport] = useState<{ value: unknown; previewUrl?: string; errors: MdxRenderError[] }>();
+    const renderErrors =
+        report?.value === value && report?.previewUrl === previewUrl
+            ? report?.errors ?? noRenderErrors
+            : noRenderErrors;
 
     useEffect(() => {
+        setReport((previous) =>
+            previous?.value === value && previous?.previewUrl === previewUrl ? previous : undefined,
+        );
         const origin = getPreviewOrigin(previewUrl);
         const handleMessage = (event: MessageEvent) => {
             if (event.source !== previewRef.current?.contentWindow) return;
@@ -81,20 +89,31 @@ export const useMdxRenderLinter = (
 
             if (Array.isArray(event.data?.mdxDiagnostics)) {
                 if (event.data.mdxSource === (value ?? '')) {
-                    setRenderErrors(uniqueDiagnostics(event.data.mdxDiagnostics.filter(isRenderError)));
+                    setReport({
+                        value,
+                        previewUrl,
+                        errors: uniqueDiagnostics(event.data.mdxDiagnostics.filter(isRenderError)),
+                    });
                 }
 
                 return;
             }
 
             if (event.data?.mdxError === null) {
-                setRenderErrors([]);
+                setReport(undefined);
             } else if (typeof event.data?.mdxError === 'string') {
                 try {
                     const error: unknown = JSON.parse(event.data.mdxError);
 
                     if (isRenderError(error) && matchesLegacyComponent(error, String(value ?? ''))) {
-                        setRenderErrors((prev) => uniqueDiagnostics([...prev, error]));
+                        setReport((prev) => ({
+                            value,
+                            previewUrl,
+                            errors: uniqueDiagnostics([
+                                ...(prev?.value === value && prev?.previewUrl === previewUrl ? prev?.errors ?? [] : []),
+                                error,
+                            ]),
+                        }));
                     }
                 } catch (error) {
                     console.error('Failed to parse MDX error:', error);
@@ -102,7 +121,6 @@ export const useMdxRenderLinter = (
             }
         };
 
-        setRenderErrors([]);
         window.addEventListener('message', handleMessage);
 
         return () => window.removeEventListener('message', handleMessage);

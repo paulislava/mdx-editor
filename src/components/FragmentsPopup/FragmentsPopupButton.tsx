@@ -1,9 +1,11 @@
 import React, { useState, FC } from 'react';
 
+import { ActionTooltip } from '../Editor/ActionTooltip';
 import * as S from '../FragmentsPopup/FragmentsPopup.styled';
 import { Fragment } from '../Editor/Editor.types';
 import { useSetFalse, useSetTrue } from '../../hooks/booleans';
 import { BigActionButton } from '../Editor/Editor.styled';
+import { ActionIcon } from '../Editor/ActionIcon';
 import { Popup } from '../Popup/Popup';
 
 type FragmentsPopupButtonProps = {
@@ -24,9 +26,20 @@ export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({ fragments,
 
     return (
         <>
-            <BigActionButton as="button" type="button" aria-expanded={isOpen} $open={isOpen} onClick={open}>
-                Фрагменты
-            </BigActionButton>
+            <ActionTooltip text="Фрагменты">
+                <BigActionButton
+                    as="button"
+                    type="button"
+                    aria-label="Фрагменты"
+                    title="Фрагменты"
+                    aria-expanded={isOpen}
+                    $compact
+                    $open={isOpen}
+                    onClick={open}
+                >
+                    <ActionIcon name="fragments" />
+                </BigActionButton>
+            </ActionTooltip>
             {isOpen && (
                 <Popup isOpen={isOpen} onClose={close} title="Фрагменты" keys={keys}>
                     <S.Fragments>

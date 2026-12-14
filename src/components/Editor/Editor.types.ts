@@ -85,6 +85,13 @@ export type AutoFixAdapter = {
     fixError(source: string, error: MdxRenderError): Promise<FixResult>;
 };
 
+export type HeadingSelectProps = {
+    value: number;
+    options: { value: number; label: string }[];
+    disabled: boolean;
+    onChange(value: number): void;
+};
+
 export interface EditorProps extends EditorFieldProps {
     onChange(event: EditorOnChangeEvent): void;
     label?: string;
@@ -102,5 +109,6 @@ export interface EditorProps extends EditorFieldProps {
     defaultVisualMode?: boolean;
     onVisualModeChange?: (enabled: boolean) => void;
     visualLabelId?: string;
+    renderHeadingSelect?: (props: HeadingSelectProps) => ReactNode;
     keys?: string[];
 }

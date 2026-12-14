@@ -13,6 +13,8 @@ export const Surface = styled.div`
     background: var(--mdx-background);
     border: 1px solid var(--mdx-border);
     border-radius: 4px;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
     margin-block-end: 1rem;
 
     button,
@@ -28,13 +30,13 @@ export const Surface = styled.div`
         padding-inline: 8px;
     }
 
-    button:enabled {
-        cursor: pointer;
+    button {
+        display: inline-grid;
+        place-items: center;
     }
 
-    button[aria-pressed='true'] {
-        background: var(--mdx-active);
-        border-color: var(--mdx-accent);
+    button:enabled {
+        cursor: pointer;
     }
 
     button:disabled,
@@ -42,9 +44,19 @@ export const Surface = styled.div`
         opacity: 0.6;
     }
 
-    :is(button, input, select, a):focus-visible {
-        outline: 2px solid var(--mdx-accent);
-        outline-offset: 2px;
+    button[aria-pressed='true'] {
+        background: var(--mdx-active);
+        border-color: var(--mdx-accent);
+    }
+
+    button:hover:not(:disabled),
+    && [role='combobox']:hover:not([aria-disabled='true']):not(:disabled) {
+        background: var(--mdx-active);
+        border-color: var(--mdx-accent);
+    }
+
+    button[aria-pressed='true']:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--mdx-active) 90%, var(--mdx-accent));
     }
 
     .tiptap {
@@ -171,6 +183,28 @@ export const Surface = styled.div`
         border-radius: 3px;
         padding: 0.12em 0.35em;
     }
+
+    .tiptap [data-mdx-diagnostic='error'] {
+        --mdx-diagnostic-color: ${({ theme }) => theme.colors?.danger700 || '#b72b1a'};
+    }
+
+    .tiptap [data-mdx-diagnostic='warning'] {
+        --mdx-diagnostic-color: ${({ theme }) => theme.colors?.warning700 || '#8c5200'};
+    }
+
+    .tiptap [data-mdx-diagnostic='hint'] {
+        --mdx-diagnostic-color: var(--mdx-accent);
+    }
+
+    .tiptap [data-mdx-diagnostic]:not([data-mdx-component]),
+    .tiptap [data-mdx-diagnostic][data-mdx-component] > [data-mdx-component-label] {
+        outline: 2px solid var(--mdx-diagnostic-color);
+        outline-offset: 1px;
+
+        @media (forced-colors: active) {
+            outline-color: LinkText;
+        }
+    }
 `;
 
 export const Toolbar = styled.div`
@@ -190,6 +224,34 @@ export const LinkControls = styled.div`
     gap: 6px;
     padding: 8px;
     border-block-end: 1px solid var(--mdx-border);
+`;
+
+export const Diagnostics = styled.details`
+    padding: 8px 16px;
+    border-block-start: 1px solid var(--mdx-border);
+    color: var(--mdx-muted);
+
+    summary {
+        cursor: pointer;
+    }
+
+    > .mdx-visual-diagnostic-list {
+        margin: 8px 0;
+        padding-inline-start: 20px;
+    }
+
+    li + li {
+        margin-top: 4px;
+    }
+
+    && .mdx-visual-diagnostic-action {
+        display: inline;
+        min-height: 0;
+        padding: 2px 4px;
+        border-color: transparent;
+        text-align: start;
+        text-decoration: underline;
+    }
 `;
 
 export const Status = styled.p`

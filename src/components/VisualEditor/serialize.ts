@@ -53,7 +53,7 @@ export function serializeVisualDocument(
         return value + source.slice(at, range.end);
     }
 
-    function patchPlainText(old: string, value: string, originalRaw: string, inCell: boolean): string | undefined {
+    function textChunks(originalRaw: string) {
         const chunks =
             originalRaw.match(/&(?:#[xX][\da-fA-F]+|#\d+|[A-Za-z]+\d*);|\\[!-/:-@[-`{-~]|\r\n|[\s\S]/gu) ?? [];
         const decoded = chunks.map((chunk) => {
@@ -63,6 +63,12 @@ export function serializeVisualDocument(
 
             return parse(`a${chunk}a`).children?.[0]?.children?.[0]?.value?.slice(1, -1) ?? chunk;
         });
+
+        return { chunks, decoded };
+    }
+
+    function patchPlainText(old: string, value: string, originalRaw: string, inCell: boolean): string | undefined {
+        const { chunks, decoded } = textChunks(originalRaw);
 
         if (decoded.join('') !== old) return undefined;
         let prefix = 0;
@@ -141,9 +147,51 @@ export function serializeVisualDocument(
         const oldGroups = new Map(inlineGroups(children(before ?? {})).map((group) => [group.id, group.nodes]));
         const groups = inlineGroups(children(node));
         const seen = new Set<number>();
+        const bySpan = new Map<number, typeof groups>();
+        groups.forEach((group) => {
+            if (!group.id) return;
+            const parts = bySpan.get(group.id) ?? [];
+            parts.push(group);
+            bySpan.set(group.id, parts);
+        });
+        const unchangedParts = new Map<(typeof groups)[number], string>();
+        bySpan.forEach((parts, id) => {
+            const span = spans.get(id);
+
+            if (parts.length < 2 || span?.ast.type !== 'text') return;
+            const oldMarks = marks(oldGroups.get(id)?.[0] ?? {});
+
+            if (
+                parts.some((part) =>
+                    part.nodes.some((child) => child.type !== 'text' || !equal(marks(child), oldMarks)),
+                )
+            ) {
+                return;
+            }
+            const values = parts.map((part) => part.nodes.map((child) => child.text).join(''));
+
+            if (values.join('') !== span.ast.value) return;
+            const { chunks, decoded } = textChunks(slice(span));
+
+            if (decoded.join('') !== span.ast.value) return;
+            let index = 0;
+            const fragments = values.map((value) => {
+                const start = index;
+                let length = 0;
+                while (index < decoded.length && length < value.length) length += decoded[index++].length;
+
+                return length === value.length ? chunks.slice(start, index).join('') : undefined;
+            });
+
+            if (fragments.every((part) => part !== undefined)) {
+                parts.forEach((part, partIndex) => unchangedParts.set(part, fragments[partIndex]));
+            }
+        });
 
         return groups
-            .map(({ id, nodes }) => {
+            .map((group) => {
+                if (unchangedParts.has(group)) return unchangedParts.get(group);
+                const { id, nodes } = group;
                 const previous = oldGroups.get(id);
                 const span = !seen.has(id) && previous && spans.get(id);
                 seen.add(id);
@@ -234,7 +282,7 @@ export function serializeVisualDocument(
                         );
                         break;
                     case 'hardBreak':
-                        ast.push(inCell || mode === 'jsx' ? raw('<br />') : { type: 'break' });
+                        ast.push(raw('<br />'));
                         break;
                     case 'image':
                         ast.push(
@@ -359,9 +407,44 @@ export function serializeVisualDocument(
     function renderTracked(node: JSONContent, tracked: SourceBlock): string | undefined {
         const before = tracked.original;
 
-        if (!before || node.type !== before.type || !equal(node.attrs, before.attrs)) return undefined;
+        if (!before || node.type !== before.type) return undefined;
+        const paired = node.type === 'mdxComponent' || node.type === 'mdxInlineComponent';
+        const sameAttrs = paired
+            ? equal({ ...node.attrs, opening: before.attrs.opening }, before.attrs)
+            : equal(node.attrs, before.attrs);
+
+        if (!sameAttrs) return undefined;
 
         if (equal(node, before)) return slice(tracked);
+
+        if (node.type === 'listItem' && !tracked.ast.children?.length) {
+            const [paragraph] = children(node);
+
+            if (children(node).length === 1 && paragraph?.type === 'paragraph') {
+                const body = inlineContent(paragraph);
+
+                if (body && !/[\r\n]/.test(body)) {
+                    const marker = slice(tracked);
+
+                    return marker + (/[ \t]$/.test(marker) ? '' : ' ') + body;
+                }
+            }
+            const itemBlocks = children(node).filter(meaningfulBlock);
+
+            if (itemBlocks.length === 1 && ['mdxBlock', 'mdxComponent'].includes(itemBlocks[0].type)) {
+                const marker = slice(tracked);
+                const prefix = marker + (/[ \t]$/.test(marker) ? '' : ' ');
+                const indent = ' '.repeat(prefix.length);
+
+                return (
+                    prefix +
+                    renderBlock(itemBlocks[0])
+                        .split(lineEnd)
+                        .map((line, index) => (index > 0 && line ? indent + line : line))
+                        .join(lineEnd)
+                );
+            }
+        }
 
         if (inlineBlocks.has(node.type)) {
             const originalChildren = tracked.ast.children ?? [];
@@ -383,7 +466,17 @@ export function serializeVisualDocument(
 
             if (/\r|\n/.test(content) && !/\r|\n/.test(source.slice(start, end))) return undefined;
 
-            return patch(tracked, [{ start, end, text: content }]);
+            const replacements = [{ start, end, text: content }];
+
+            if (node.type === 'mdxInlineComponent' && node.attrs.opening !== before.attrs.opening) {
+                replacements.unshift({
+                    start: tracked.start,
+                    end: tracked.start + before.attrs.opening.length,
+                    text: node.attrs.opening,
+                });
+            }
+
+            return patch(tracked, replacements);
         }
 
         if (node.type === 'mdxComponent') {
@@ -392,7 +485,7 @@ export function serializeVisualDocument(
                 children(node),
                 children(before),
                 {
-                    start: tracked.start + opening.length,
+                    start: tracked.start + before.attrs.opening.length,
                     end: tracked.end - closing.length,
                 },
                 true,
