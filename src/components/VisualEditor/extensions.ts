@@ -119,6 +119,9 @@ function component(inline: boolean) {
                 const tag = inline ? 'span' : 'div';
                 const dom = document.createElement(tag);
                 const button = document.createElement('button');
+                const text = document.createTextNode('');
+                const count = document.createElement('span');
+                const caret = document.createTextNode('');
                 const contentDOM = document.createElement(tag);
                 const attributesDOM = document.createElement(tag);
                 attributesDOM.contentEditable = 'false';
@@ -126,6 +129,9 @@ function component(inline: boolean) {
                 button.dataset.mdxComponentLabel = '';
                 button.type = 'button';
                 button.contentEditable = 'false';
+                count.dataset.mdxAttributeCount = '';
+                count.setAttribute('aria-hidden', 'true');
+                button.append(text, count, caret);
                 button.style.cursor = 'pointer';
                 contentDOM.dataset.mdxComponentContent = '';
                 dom.append(button, contentDOM, attributesDOM);
@@ -141,9 +147,12 @@ function component(inline: boolean) {
 
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
-                    button.textContent = card ? label : `${label} ${expanded ? '▾' : '▸'}`;
-                    attributesDOM.replaceChildren();
                     const rows = currentNode.attrs.attributeRows as AttributeRow[];
+                    text.data = card ? label : `${label} `;
+                    count.hidden = card;
+                    count.textContent = card ? '' : String(rows?.length ?? 0);
+                    caret.data = card ? '' : ` ${expanded ? '▾' : '▸'}`;
+                    attributesDOM.replaceChildren();
 
                     if (card && rows?.length) {
                         const table = DOMSerializer.renderSpec(document, attributeTable(rows, inline)).dom;
@@ -152,12 +161,17 @@ function component(inline: boolean) {
 
                     if (card) {
                         button.removeAttribute('aria-expanded');
+                        button.removeAttribute('aria-description');
                         button.setAttribute('aria-label', `Выбрать компонент ${accessibleName}`);
                         button.title = `Выбрать компонент ${accessibleName}`;
                     } else {
                         button.setAttribute('aria-expanded', String(expanded));
                         button.setAttribute('aria-label', `${action} ${accessibleName}`);
-                        button.title = `${action} ${accessibleName}`;
+                        button.setAttribute(
+                            'aria-description',
+                            `Атрибутов: ${rows?.length ?? 0}. Двойной щелчок открывает атрибуты.`,
+                        );
+                        button.title = `Атрибутов: ${rows?.length ?? 0}. Двойной щелчок открывает атрибуты.`;
                     }
                     contentDOM.hidden = card || !expanded;
                 };

@@ -306,7 +306,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 closing: source.slice(closingStart, end),
                 displayLabel,
                 componentCard,
-                attributeRows: componentCard ? attributeRows : [],
+                attributeRows,
             },
             content: isInline ? phrasing(ast.children) : blockChildren(ast.children, !ast.children?.length, true),
         });

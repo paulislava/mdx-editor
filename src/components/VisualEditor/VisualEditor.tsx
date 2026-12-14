@@ -112,6 +112,21 @@ function removeCardLabel({ selection }: EditorState) {
     return undefined;
 }
 
+function selectVisualNode(editor: TiptapEditor, dom: Element): boolean {
+    const at = editor.view.posAtDOM(dom, 0);
+    const position = [at, at - 1].find((pos) => pos >= 0 && editor.view.nodeDOM(pos) === dom);
+
+    if (position === undefined) return false;
+    editor.view.dispatch(
+        editor.state.tr
+            .setSelection(NodeSelection.create(editor.state.doc, position))
+            .setMeta('skipTrailingNode', true)
+            .setMeta('addToHistory', false),
+    );
+
+    return true;
+}
+
 function selectedComponent({ selection }: EditorState) {
     let node = selection instanceof NodeSelection ? selection.node : undefined;
     let position = selection.from;
@@ -798,24 +813,31 @@ function VisualDocument({
                 editor={editor}
                 onClick={(event) => {
                     if (!editor?.isEditable || !(event.target instanceof Element)) return;
+                    const fragment = event.target.closest('[data-mdx-fragment]');
+
+                    if (fragment) {
+                        if (selectVisualNode(editor, fragment)) editor.view.focus();
+
+                        return;
+                    }
                     const attribute = event.target.closest(
                         '[data-mdx-attribute-value], [data-mdx-component-card-label], [data-mdx-component-label]',
                     );
                     const card = attribute?.closest('[data-mdx-component-card]');
 
-                    if (!card) return;
-                    const at = editor.view.posAtDOM(card, 0);
-                    const position = [at, at - 1].find((pos) => pos >= 0 && editor.view.nodeDOM(pos) === card);
-
-                    if (position !== undefined) {
-                        editor.view.dispatch(
-                            editor.state.tr
-                                .setSelection(NodeSelection.create(editor.state.doc, position))
-                                .setMeta('skipTrailingNode', true)
-                                .setMeta('addToHistory', false),
-                        );
+                    if (card && selectVisualNode(editor, card)) {
+                        openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
                     }
-                    openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
+                }}
+                onDoubleClick={(event) => {
+                    if (!editor?.isEditable || !(event.target instanceof Element)) return;
+                    const heading = event.target.closest('[data-mdx-component-label]');
+                    const component = heading?.closest('[data-mdx-component]:not([data-mdx-component-card])');
+
+                    if (component && selectVisualNode(editor, component)) {
+                        event.preventDefault();
+                        openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
+                    }
                 }}
             />
             {editor && attributeControls?.checkbox && (

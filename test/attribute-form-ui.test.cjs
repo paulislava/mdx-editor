@@ -13,6 +13,12 @@ const { createAttributeDraft } = require('../src/components/VisualEditor/attribu
 const { VisualAttributesEditor } = require('../src/components/VisualEditor/VisualAttributesEditor.tsx');
 dom.window.Range.prototype.getClientRects = () => [];
 dom.window.Range.prototype.getBoundingClientRect = () => new dom.window.DOMRect();
+const { EditorView } = require('@codemirror/view');
+const editorText = (control) => EditorView.findFromDOM(control).state.doc.toString();
+const changeEditor = (control, insert) => {
+    const view = EditorView.findFromDOM(control);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } });
+};
 test('форма атрибутов меняет enum и checkbox и применяет валидный открывающий тег', async () => {
     const source = `<Card kind='one' active={false} {...props} />`;
     const draft = await createAttributeDraft(source, source);
@@ -33,7 +39,7 @@ test('атрибуты без метаданных и spread доступны д
     const source = '<Card custom={getValue()} title="x" {...props} />';
     const draft = await createAttributeDraft(source, source);
     const element = document.createElement('div'); document.body.append(element); const root = createRoot(element); let applied;
-    const change = async (control, text) => React.act(async () => { Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(control, text); control.dispatchEvent(new dom.window.Event('input', { bubbles: true })); });
+    const change = async (control, text) => React.act(async () => { changeEditor(control, text); });
     try {
         await React.act(async () => { root.render(React.createElement(VisualAttributesEditor, { draft, onApply: async (_source, opening) => { applied = opening; }, onClose() {} })); await new Promise(resolve => setTimeout(resolve, 60)); });
         await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
@@ -42,7 +48,7 @@ test('атрибуты без метаданных и spread доступны д
         assert.ok(custom && spread);
         await change(custom, 'custom={broken(');
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 20)); });
-        assert.equal(applied, undefined); assert.equal(custom.value, 'custom={broken('); assert.ok(element.querySelector('[role="alert"]'));
+        assert.equal(applied, undefined); assert.equal(editorText(custom), 'custom={broken('); assert.ok(element.querySelector('[role="alert"]'));
         await change(custom, 'custom={next()}'); await change(spread, '{...other}');
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 20)); });
         assert.equal(applied, '<Card custom={next()} title="x" {...other} />');
@@ -106,17 +112,45 @@ test('можно удалить атрибут, переключить поле 
         })));
         assert.ok(!container.querySelector('[aria-label="Исходный текст: active"]'));
         await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: active"]').click());
-        assert.equal(container.querySelector('[aria-label="Исходный текст: active"]').value, 'active={false}');
+        assert.equal(editorText(container.querySelector('[aria-label="Исходный текст: active"]')), 'active={false}');
         await React.act(async () => container.querySelector('[aria-label="Удалить: old"]').click());
         await React.act(async () => container.querySelector('[role="combobox"][aria-label="Добавить атрибут"]').click());
         const value = container.querySelector('[aria-label="JSX-значение: data-custom"]');
         assert.ok(value);
         await React.act(async () => {
-            Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(value, '{config.value}');
-            value.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            changeEditor(value, '{config.value}');
         });
         await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
         assert.match(applied, /^<Card active=\{false\}\s+data-custom=\{config.value\}\s*\/>$/);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+
+test('массив и объект можно редактировать как JSON, выражения остаются JSX', async () => {
+    const source = '<Card items={[1, { x: "old" }]} options={{ enabled: true }} dynamic={config.current} />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (_source, opening) => { applied = opening; }, onClose() {},
+        })));
+        const items = container.querySelector('[aria-label="JSON-значение: items"]');
+        const options = container.querySelector('[aria-label="JSON-значение: options"]');
+        assert.ok(items && options);
+        assert.deepEqual(JSON.parse(editorText(items)), [1, { x: 'old' }]);
+        assert.deepEqual(JSON.parse(editorText(options)), { enabled: true });
+        assert.ok(container.querySelector('[aria-label="Исходный текст: dynamic"]'));
+        await React.act(async () => {
+            changeEditor(items, '[2, {"x":"new"}]');
+        });
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card items={[2,{"x":"new"}]} options={{ enabled: true }} dynamic={config.current} />');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

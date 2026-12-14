@@ -1,8 +1,10 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Extension } from '@codemirror/state';
-import { keymap } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 import { startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
+import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { json, jsonParseLinter } from '@codemirror/lang-json';
 import styled from 'styled-components';
 
 import type { AddAttributeProps, AttributeControls, AttributeSelectProps } from '../Editor/Editor.types';
@@ -13,6 +15,7 @@ import { CodeMirror } from '../Editor/Editor.styled';
 import type { AttributeDraft } from './attributeSource';
 import {
     applyRawAttributeFields,
+    formatAttributeJson,
     insertRawAttributes,
     isAttributeName,
     readAttributeFields,
@@ -59,12 +62,10 @@ const Draft = styled.div`
         justify-self: start;
     }
 
-    textarea {
-        min-height: 36px;
-        resize: vertical;
-        padding: 6px 8px;
-        color: inherit;
-        background: var(--mdx-surface);
+    .mdx-attribute-value-editor {
+        min-width: 0;
+        margin: 0;
+        overflow: auto;
         border: 1px solid var(--mdx-border);
         border-radius: 4px;
     }
@@ -122,6 +123,60 @@ function AddAttribute({ id, label, options, disabled, onChange }: AddAttributePr
     );
 }
 
+const valueHighlighting = syntaxHighlighting(defaultHighlightStyle, { fallback: true });
+const jsonExtensions = [json(), linter(jsonParseLinter(), { delay: 200 })];
+
+function AttributeValueEditor({
+    label,
+    value,
+    disabled,
+    onChange,
+    language,
+    placeholder,
+    jsonMode,
+}: {
+    label: string;
+    value: string;
+    disabled: boolean;
+    onChange(value: string): void;
+    language?: Extension;
+    placeholder?: string;
+    jsonMode?: boolean;
+}) {
+    const extensions = useMemo(
+        () => [
+            EditorView.contentAttributes.of({ 'aria-label': label }),
+            valueHighlighting,
+            ...(jsonMode ? jsonExtensions : language ? [language] : []),
+        ],
+        [label, jsonMode, language],
+    );
+
+    return (
+        <CodeMirror
+            className="mdx-attribute-value-editor"
+            value={value}
+            readOnly={disabled}
+            onChange={onChange}
+            placeholder={placeholder}
+            extensions={extensions}
+            basicSetup={false}
+        />
+    );
+}
+
+function jsonKind(field: AttributeField): 'array' | 'object' | 'either' | undefined {
+    const types = [field.type, ...(field.possibleTypes ?? [])];
+
+    if (types.includes('array') && types.includes('object')) return 'either';
+
+    if (types.includes('array') || Array.isArray(field.json)) return 'array';
+
+    if (types.includes('object') || field.json) return 'object';
+
+    return undefined;
+}
+
 export function VisualAttributesEditor({
     draft,
     controls,
@@ -145,6 +200,7 @@ export function VisualAttributesEditor({
     const [chosenFields, setChosenFields] = useState<string[]>([]);
     const [removed, setRemoved] = useState<string[]>([]);
     const [rawMode, setRawMode] = useState<string[]>([]);
+    const [jsonEdits, setJsonEdits] = useState<Record<string, string>>({});
     const [rawEdits, setRawEdits] = useState<Record<string, string>>({});
     const valueRef = useRef(value);
     const fieldQueue = useRef<Promise<void>>(Promise.resolve());
@@ -221,10 +277,25 @@ export function VisualAttributesEditor({
         try {
             const currentFields = await readAttributeFields(current, attributeDefinitions ?? []);
             const deletions = Object.fromEntries(removed.map((name) => [name, '']));
-            current = applyRawAttributeFields(current, currentFields, { ...rawEdits, ...deletions });
+            const jsonValues = new Map(
+                displayed.flatMap((field) =>
+                    Object.prototype.hasOwnProperty.call(jsonEdits, field.name)
+                        ? [
+                              [
+                                  field.name,
+                                  formatAttributeJson(jsonEdits[field.name], jsonKind(field) ?? 'either'),
+                              ] as const,
+                          ]
+                        : [],
+                ),
+            );
+            const jsonChanges = Object.fromEntries(Array.from(jsonValues, ([name, raw]) => [name, `${name}=${raw}`]));
+            current = applyRawAttributeFields(current, currentFields, { ...jsonChanges, ...rawEdits, ...deletions });
 
             const additions = chosenFields.flatMap((name) => {
-                const raw = Object.prototype.hasOwnProperty.call(rawEdits, name) ? rawEdits[name].trim() : '';
+                const raw = Object.prototype.hasOwnProperty.call(rawEdits, name)
+                    ? rawEdits[name].trim()
+                    : jsonValues.get(name);
 
                 return raw && !currentFields.some((field) => field.name === name && field.present)
                     ? [{ name, raw }]
@@ -276,6 +347,12 @@ export function VisualAttributesEditor({
     const remove = (field: AttributeField) => {
         setChosenFields((current) => current.filter((name) => name !== field.name));
         setRawMode((current) => current.filter((name) => name !== field.name));
+        setJsonEdits((edits) => {
+            const next = { ...edits };
+            delete next[field.name];
+
+            return next;
+        });
         setRawEdits((edits) => {
             const next = { ...edits };
             delete next[field.name];
@@ -291,6 +368,22 @@ export function VisualAttributesEditor({
         const { name } = field;
 
         if (!rawMode.includes(name)) {
+            if (Object.prototype.hasOwnProperty.call(jsonEdits, name)) {
+                try {
+                    const raw = formatAttributeJson(jsonEdits[name], jsonKind(field) ?? 'either');
+                    setRawEdits((edits) => ({ ...edits, [name]: field.present ? `${name}=${raw}` : raw }));
+                    setJsonEdits((edits) => {
+                        const next = { ...edits };
+                        delete next[name];
+
+                        return next;
+                    });
+                } catch (failure) {
+                    setError(failure instanceof Error ? failure.message : 'Некорректное значение JSON');
+
+                    return;
+                }
+            }
             setRawMode((current) => [...current, name]);
 
             return;
@@ -344,9 +437,24 @@ export function VisualAttributesEditor({
                                 ['string', 'number', 'boolean'].includes(typeof item),
                             ) ?? [];
                         const disabled = applying || field.complex;
+                        const kind = jsonKind(field);
                         let control: React.ReactNode;
 
-                        if (isBoolean) {
+                        if (kind && !field.complex) {
+                            control = (
+                                <AttributeValueEditor
+                                    label={`JSON-значение: ${label}`}
+                                    value={
+                                        Object.prototype.hasOwnProperty.call(jsonEdits, field.name)
+                                            ? jsonEdits[field.name]
+                                            : JSON.stringify(field.json ?? (kind === 'array' ? [] : {}), null, 2)
+                                    }
+                                    disabled={applying}
+                                    jsonMode
+                                    onChange={(next) => setJsonEdits((edits) => ({ ...edits, [field.name]: next }))}
+                                />
+                            );
+                        } else if (isBoolean) {
                             const checkbox = {
                                 id: `${draftId}-${field.name}`,
                                 label,
@@ -414,11 +522,10 @@ export function VisualAttributesEditor({
                         return (
                             <div key={field.name} className="mdx-attribute-row">
                                 {showRaw ? (
-                                    <label htmlFor={`${draftId}-raw-${field.name}`}>
-                                        {label}
-                                        <textarea
-                                            id={`${draftId}-raw-${field.name}`}
-                                            aria-label={rawLabel}
+                                    <div>
+                                        <span>{label}</span>
+                                        <AttributeValueEditor
+                                            label={rawLabel}
                                             value={
                                                 Object.prototype.hasOwnProperty.call(rawEdits, field.name)
                                                     ? rawEdits[field.name]
@@ -426,12 +533,12 @@ export function VisualAttributesEditor({
                                             }
                                             placeholder={field.present ? undefined : '"текст" или {выражение}'}
                                             disabled={applying}
-                                            onChange={(event) => {
-                                                const next = event.currentTarget.value;
+                                            language={language}
+                                            onChange={(next) => {
                                                 setRawEdits((edits) => ({ ...edits, [field.name]: next }));
                                             }}
                                         />
-                                    </label>
+                                    </div>
                                 ) : (
                                     <div>
                                         <label htmlFor={`${draftId}-${field.name}`}>{label}</label>

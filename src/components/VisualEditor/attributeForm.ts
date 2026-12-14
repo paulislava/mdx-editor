@@ -1,3 +1,5 @@
+import type { Expression } from 'estree';
+
 export type AttributeDefinition = {
     name: string;
     type?: string;
@@ -6,8 +8,12 @@ export type AttributeDefinition = {
     valueDescriptions?: readonly { value: string | number | boolean; description: string }[];
     description?: string | null;
 };
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+type JsonContainer = JsonValue[] | { [key: string]: JsonValue };
+
 export type AttributeField = AttributeDefinition & {
     value: string | number | boolean | undefined;
+    json?: JsonContainer;
     complex: boolean;
     present: boolean;
     raw?: string;
@@ -24,12 +30,7 @@ type Attr = {
               data?: {
                   estree?: {
                       body?: {
-                          expression?: {
-                              type?: string;
-                              value?: unknown;
-                              operator?: string;
-                              argument?: { type?: string; value?: unknown };
-                          };
+                          expression?: Expression;
                       }[];
                   };
               };
@@ -77,6 +78,91 @@ function literal(attr: Attr): string | number | boolean | undefined {
     return undefined;
 }
 
+function jsonLiteral(node?: Expression | null): JsonValue | undefined {
+    if (!node) return undefined;
+
+    if (node.type === 'Literal') {
+        const { value } = node;
+
+        if (value === null) return null;
+
+        if (
+            typeof value === 'string' ||
+            typeof value === 'boolean' ||
+            (typeof value === 'number' && Number.isFinite(value))
+        ) {
+            return value;
+        }
+    }
+
+    if (node.type === 'UnaryExpression' && node.operator === '-') {
+        const value = jsonLiteral(node.argument);
+
+        if (typeof value === 'number') return -value;
+    }
+
+    if (node.type === 'ArrayExpression') {
+        const values = node.elements.map((item) => (item?.type === 'SpreadElement' ? undefined : jsonLiteral(item)));
+
+        if (values.every((value): value is JsonValue => value !== undefined)) return values;
+    }
+
+    if (node.type === 'ObjectExpression') {
+        const entries = new Map<string, JsonValue>();
+
+        for (const property of node.properties) {
+            if (property.type !== 'Property' || property.computed || property.kind !== 'init' || property.method) {
+                return undefined;
+            }
+            const { key, value } = property;
+            const name = key.type === 'Identifier' ? key.name : key.type === 'Literal' ? key.value : undefined;
+
+            if (typeof name !== 'string' && typeof name !== 'number') return undefined;
+
+            if (String(name) === '__proto__' || entries.has(String(name))) return undefined;
+
+            const item = jsonLiteral(value as Expression);
+
+            if (item === undefined) return undefined;
+            entries.set(String(name), item);
+        }
+
+        return Object.fromEntries(entries);
+    }
+
+    return undefined;
+}
+
+function structuredLiteral(attribute?: Attr): JsonContainer | undefined {
+    const literalValue = attribute?.value;
+
+    if (!literalValue || typeof literalValue !== 'object') return undefined;
+    const expression = literalValue.data?.estree?.body?.[0]?.expression;
+
+    if (expression?.type !== 'ArrayExpression' && expression?.type !== 'ObjectExpression') return undefined;
+    const value = jsonLiteral(expression);
+
+    return value && typeof value === 'object' ? value : undefined;
+}
+
+export function formatAttributeJson(text: string, kind: 'array' | 'object' | 'either'): string {
+    const value = JSON.parse(text, (key, entry: unknown) => {
+        if (key === '__proto__') throw new Error('Ключ __proto__ доступен в режиме JSX');
+
+        if (typeof entry === 'number' && !Number.isFinite(entry)) throw new Error('Число вне диапазона JSON');
+
+        return entry;
+    }) as unknown;
+
+    if (value === null || typeof value !== 'object') throw new Error('Введите массив или объект JSON');
+
+    if (kind === 'array' && !Array.isArray(value)) throw new Error('Введите массив JSON');
+
+    if (kind === 'object' && Array.isArray(value)) throw new Error('Введите объект JSON');
+
+    return `{${JSON.stringify(value)}}`;
+}
+
 export async function readAttributeFields(
     opening: string,
     definitions: readonly AttributeDefinition[],
@@ -96,6 +182,7 @@ export async function readAttributeFields(
     return named.map((definition) => {
         const matches = entries.filter((entry) => entry.name === definition.name).map((entry) => entry.attr);
         const value = matches.length === 1 && matches[0].type === 'mdxJsxAttribute' ? literal(matches[0]) : undefined;
+        const json = matches.length === 1 ? structuredLiteral(matches[0]) : undefined;
         const start = matches[0]?.position?.start.offset;
         const end = matches[0]?.position?.end.offset;
 
@@ -103,7 +190,8 @@ export async function readAttributeFields(
             ...definition,
             value,
             present: matches.length > 0,
-            complex: matches.length > 1 || (matches.length === 1 && value === undefined),
+            json,
+            complex: matches.length > 1 || (matches.length === 1 && value === undefined && json === undefined),
             ...(start != null && end != null ? { start, end, raw: opening.slice(start, end) } : {}),
         };
     });

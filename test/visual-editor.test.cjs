@@ -473,7 +473,7 @@ test('visual component attributes can be opened and only their opening tag is ed
         await act(async () => button.click());
         const reopened = document.querySelector('dialog[open]');
         assert.ok(reopened);
-        const code = reopened.querySelector('.cm-content');
+        const code = reopened.querySelector('[aria-label="Открывающий тег компонента"] .cm-content');
         assert.match(code.textContent, /tone=\{config\.tone\}/);
         const { EditorView } = require('@codemirror/view');
         const view = EditorView.findFromDOM(code);
@@ -717,6 +717,35 @@ test('an entire catalogue fragment is shown on one line and an opaque label has 
         assert.equal(comment.tagName, 'DIV');
         assert.equal(getComputedStyle(comment).maxWidth, '100%');
         assert.equal(getComputedStyle(card).maxWidth, '100%');
+        await act(async () => card.click());
+        assert.ok(card.classList.contains('ProseMirror-selectednode'));
+        await act(async () => card.closest('.tiptap').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })));
+        assert.ok(!container.querySelector('[data-mdx-fragment]'));
+        assert.equal(changes.at(-1), 'До\n\n{/* Комментарий */}\n\nПосле\n');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('double-click opens the nested component attributes and shows both counts', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '<ResponsiveStyle rules={{ mobile: true }}>\n\n<BlogTable compact items={[1, 2]}>\n\nТекст\n\n</BlogTable>\n\n</ResponsiveStyle>';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const outer = content.querySelector('[aria-label="Свернуть ResponsiveStyle"]');
+        const inner = content.querySelector('[aria-label="Свернуть BlogTable"]');
+        assert.equal(outer.querySelector('[data-mdx-attribute-count]')?.textContent, '1');
+        assert.equal(inner.querySelector('[data-mdx-attribute-count]')?.textContent, '2');
+        await act(async () => inner.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })));
+        assert.ok(document.querySelector('dialog[open] [aria-label="Атрибуты компонента BlogTable"]'));
         assert.deepEqual(changes, []);
     } finally {
         await act(async () => root.unmount());

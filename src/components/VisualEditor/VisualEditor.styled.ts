@@ -190,7 +190,32 @@ export const Surface = styled.div`
     }
 
     .tiptap [data-mdx-fragment] {
+        box-sizing: border-box;
+        width: 100%;
         margin-block: 0.55em;
+        padding: 8px 12px;
+        border: 1px solid var(--mdx-border);
+        border-radius: 8px;
+        cursor: pointer;
+        font: inherit;
+    }
+
+    .tiptap [data-mdx-fragment]:hover {
+        border-color: var(--mdx-accent);
+    }
+
+    .tiptap [data-mdx-fragment].ProseMirror-selectednode {
+        color: var(--mdx-color);
+        background: var(--mdx-active);
+        border-color: var(--mdx-accent);
+        outline: none;
+    }
+
+    .tiptap [data-mdx-attribute-count] {
+        padding: 2px 5px;
+        color: var(--mdx-muted);
+        background: var(--mdx-background);
+        border-radius: 4px;
     }
 
     .tiptap [data-mdx-component-card] {
