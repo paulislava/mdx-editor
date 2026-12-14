@@ -35,6 +35,7 @@ type Props = {
     readOnly: boolean;
     onChange(source: string): void;
     onImportError(message: string): void;
+    onAttributeApplied?(before: string, after: string): void;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
     attributeControls?: EditorProps['attributeControls'];
     attributeLanguage?: Extension;
@@ -504,6 +505,7 @@ function VisualDocument({
     fragmentInsertion,
     onFragmentHandled,
     onChange,
+    onAttributeApplied,
 }: {
     name: string;
     labelId?: string;
@@ -518,6 +520,7 @@ function VisualDocument({
     fragmentInsertion?: { id: string };
     onFragmentHandled?(): void;
     onChange(source: string): void;
+    onAttributeApplied: Props['onAttributeApplied'];
 }) {
     const [error, setError] = useState<string | null>(null);
     const [pickerOpen, setPickerOpen] = useState(false);
@@ -851,6 +854,7 @@ function VisualDocument({
                             });
                             session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
                             editor.view.dispatch(closeHistory(transaction));
+                            onAttributeApplied?.(attributeEdit.source, source);
                         }
                         closeAttributes();
                     }}
@@ -932,6 +936,7 @@ export function VisualEditor({
     readOnly,
     onChange,
     onImportError,
+    onAttributeApplied,
     renderHeadingSelect,
     attributeControls,
     attributeLanguage,
@@ -991,6 +996,7 @@ export function VisualEditor({
                     renderErrors={renderErrors}
                     fragmentInsertion={fragmentInsertion}
                     onFragmentHandled={onFragmentHandled}
+                    onAttributeApplied={onAttributeApplied}
                     onChange={(source) => {
                         if (source === (lastEmitted.current ?? loaded.source)) return;
                         lastEmitted.current = source;

@@ -1,4 +1,4 @@
-import React, { FC, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { FC, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { keymap, type ViewUpdate } from '@codemirror/view';
 import { startCompletion, nextSnippetField } from '@codemirror/autocomplete';
 import PropTypes from 'prop-types';
@@ -13,6 +13,8 @@ import { createAutoFixAdapter } from '../../utils/autoFixAdapter';
 import { componentAttributes } from '../../utils/componentManifest';
 import { createFragmentReference } from '../../utils/fragmentMarker';
 import { expandFragmentPreview } from '../../utils/fragmentPreview';
+import { validateAttributePreview } from '../../utils/validateAttributePreview';
+import { getPreviewOrigin } from '../../utils/getPreviewOrigin';
 import { highlightChanges, changesHoverTooltip, changesDataField } from '../../extensions';
 import { canonicalAutoFix, normalizeLineBreaks, useAutoFix } from '../../hooks/useAutoFix';
 import { CHILDREN_PROP, STYLE_TAG } from '../../constants';
@@ -46,6 +48,8 @@ const EditorInner: FC<EditorProps> = ({
     onVisualModeChange,
     visualLabelId,
     attributeControls,
+    attributePreviewKey,
+    onAttributePreviewError,
     renderHeadingSelect,
     keys,
 }) => {
@@ -69,6 +73,14 @@ const EditorInner: FC<EditorProps> = ({
     const [visualError, setVisualError] = useState<string | null>(null);
     const [showFixDetails, setShowFixDetails] = useState(false);
     const [fragmentInsertion, setFragmentInsertion] = useState<{ id: string }>();
+    const [attributeCheck, setAttributeCheck] = useState<{
+        before: string;
+        after: string;
+        url: string;
+        name: string;
+        key?: string;
+        catalogue?: Fragment[];
+    }>();
     const [preview, setPreview] = useState<{
         input: string;
         catalogue: Fragment[];
@@ -85,6 +97,50 @@ const EditorInner: FC<EditorProps> = ({
         [value, visualModeEnabled],
     );
     const fragmentHandled = useCallback(() => setFragmentInsertion(undefined), []);
+
+    const onAttributeApplied = (before: string, after: string) => {
+        if (!onAttributePreviewError || !previewUrl || !getPreviewOrigin(previewUrl)) return;
+        setAttributeCheck({ before, after, url: previewUrl, name, key: attributePreviewKey, catalogue: fragments });
+    };
+
+    useLayoutEffect(() => {
+        if (!attributeCheck) return undefined;
+        const { before, after, url, key, catalogue } = attributeCheck;
+
+        if (
+            !isVisual ||
+            value !== after ||
+            url !== previewUrl ||
+            attributeCheck.name !== name ||
+            key !== attributePreviewKey ||
+            catalogue !== fragments ||
+            !onAttributePreviewError
+        ) {
+            setAttributeCheck(undefined);
+
+            return undefined;
+        }
+
+        const controller = new AbortController();
+        const expand = async (source: string) =>
+            catalogue?.length && source.includes('mdx-fragment:')
+                ? (await expandFragmentPreview(source, catalogue)).source
+                : source;
+        const validate = async () => {
+            const [baseline, candidate] = await Promise.all([expand(before), expand(after)]);
+
+            return validateAttributePreview(url, baseline, candidate, controller.signal);
+        };
+        const complete = (messages?: string[]) => {
+            if (controller.signal.aborted) return;
+            setAttributeCheck(undefined);
+
+            if (messages?.length) onAttributePreviewError(Array.from(new Set(messages)).join('\n'));
+        };
+        validate().then(complete, () => complete());
+
+        return () => controller.abort();
+    }, [attributeCheck, attributePreviewKey, fragments, isVisual, name, onAttributePreviewError, previewUrl, value]);
 
     useEffect(() => {
         const input = value ?? '';
@@ -648,6 +704,7 @@ const EditorInner: FC<EditorProps> = ({
                             }}
                             readOnly={!!disabled || isFixing}
                             onImportError={handleVisualError}
+                            onAttributeApplied={onAttributeApplied}
                             attributeControls={attributeControls}
                             renderHeadingSelect={renderHeadingSelect}
                             attributeLanguage={mdxLanguage}

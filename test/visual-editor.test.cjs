@@ -950,3 +950,110 @@ test('closing changed attributes asks before discarding and never updates MDX', 
         container.remove();
     }
 });
+
+test('applying attributes preserves CRLF in Storybook and reports only new errors for the selected service', async () => {
+    const original = '<Badge title="Старая" />\r\n\r\nАбзац\r\n';
+    const updated = original.replace('Старая', 'Новая');
+    const origin = 'https://stories.example.test';
+    const previewUrl = `${origin}/iframe.html?id=mdx--sample`;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const errors = [];
+    const components = { Badge: [{ name: 'title', type: 'string' }] };
+    const reportError = (message) => errors.push(message);
+    let selectService;
+
+    function Field() {
+        const [value, setValue] = React.useState(original);
+        const [url, setUrl] = React.useState(previewUrl);
+        selectService = setUrl;
+        return React.createElement(Editor, {
+            name: 'MDX', value, previewUrl: url, visualModeEnabled: true, defaultVisualMode: true,
+            components,
+            onChange: ({ target }) => { changes.push(target.value); setValue(target.value); },
+            onAttributePreviewError: reportError,
+        });
+    }
+
+    function receive(frame, data, sourceOrigin = origin, source = frame) {
+        window.dispatchEvent(new window.MessageEvent('message', { data, origin: sourceOrigin, source }));
+    }
+
+    async function applyTitle(content, title) {
+        await act(async () => content.querySelector('[data-mdx-component-card-label]').click());
+        const dialog = document.querySelector('dialog[open]');
+        assert.ok(dialog);
+        const code = dialog.querySelector('[aria-label="Открывающий тег компонента"] .cm-content');
+        const { EditorView } = require('@codemirror/view');
+        const view = EditorView.findFromDOM(code);
+        await act(async () => view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: `<Badge title="${title}" />` },
+        }));
+        await act(async () => dialog.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(document.querySelector('dialog[open]'), null);
+    }
+
+    try {
+        await act(async () => root.render(React.createElement(Field)));
+        const content = await waitForContent(container);
+        await applyTitle(content, 'Новая');
+        assert.deepEqual(changes, [updated]);
+        const iframe = document.querySelector(`iframe[title="Проверка атрибутов MDX"][src="${previewUrl}"]`);
+        assert.ok(iframe, 'Применение запускает проверку без открытия окна предпросмотра');
+        const frame = iframe.contentWindow;
+        const sent = [];
+        frame.postMessage = (data, targetOrigin) => sent.push({ data, targetOrigin });
+        await act(async () => receive(frame, { mdxLoaded: true, mdxValidation: true }));
+        assert.deepEqual(sent.map(({ data }) => data.mdx), [original]);
+        assert.equal(sent[0].targetOrigin, origin);
+        const baselineId = sent[0].data.mdxValidationId;
+        const existing = { message: 'Старая ошибка', line: 7 };
+        await act(async () => receive(frame, { mdxSource: original, mdxDiagnostics: [] }));
+        await act(async () => receive(frame, {
+            mdxSource: original, mdxValidationId: baselineId, mdxDiagnostics: [],
+        }, origin, window));
+        assert.equal(sent.length, 1);
+        await act(async () => receive(frame, {
+            mdxSource: original, mdxValidationId: baselineId, mdxDiagnostics: [existing],
+        }));
+        assert.deepEqual(sent.map(({ data }) => data.mdx), [original, updated]);
+        const candidateId = sent[1].data.mdxValidationId;
+        assert.notEqual(candidateId, baselineId);
+        await act(async () => receive(frame, {
+            mdxSource: updated, mdxValidationId: candidateId, mdxDiagnostics: [{ message: 'Чужой ответ' }],
+        }, 'https://other.test'));
+        assert.deepEqual(errors, []);
+        await act(async () => receive(frame, {
+            mdxSource: updated, mdxValidationId: candidateId, mdxDiagnostics: [
+                { ...existing, line: 8 },
+                { message: 'Предупреждение', type: 'warning' },
+                { message: 'Новая ошибка', type: 'error' },
+            ],
+        }));
+        assert.deepEqual(errors, ['Новая ошибка']);
+        assert.equal(document.contains(iframe), false);
+
+        await applyTitle(await waitForContent(container), 'Третья');
+        const pending = document.querySelector(`iframe[title="Проверка атрибутов MDX"][src="${previewUrl}"]`);
+        assert.ok(pending);
+        const pendingFrame = pending.contentWindow;
+        await act(async () => selectService('https://another-service.test/iframe.html'));
+        assert.equal(document.contains(pending), false);
+        await act(async () => receive(pendingFrame, { mdxLoaded: true, mdxValidation: true }));
+        assert.deepEqual(errors, ['Новая ошибка']);
+
+        const legacyUrl = 'https://another-service.test/iframe.html';
+        await applyTitle(await waitForContent(container), 'Четвёртая');
+        const legacy = document.querySelector(`iframe[title="Проверка атрибутов MDX"][src="${legacyUrl}"]`);
+        assert.ok(legacy);
+        await act(async () => receive(legacy.contentWindow, { mdxLoaded: true }, 'https://another-service.test'));
+        assert.equal(document.contains(legacy), false);
+        assert.deepEqual(errors, ['Новая ошибка']);
+        assert.equal(changes.at(-1), original.replace('Старая', 'Четвёртая'));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

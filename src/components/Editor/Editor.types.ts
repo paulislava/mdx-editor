@@ -160,6 +160,8 @@ export interface EditorProps extends EditorFieldProps {
     onVisualModeChange?: (enabled: boolean) => void;
     visualLabelId?: string;
     attributeControls?: AttributeControls;
+    attributePreviewKey?: string;
+    onAttributePreviewError?: (message: string) => void;
     renderHeadingSelect?: (props: HeadingSelectProps) => ReactNode;
     keys?: string[];
 }
