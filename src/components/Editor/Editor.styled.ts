@@ -120,10 +120,18 @@ export const Buttons = styled.div<{ $aligned?: boolean }>`
     position: relative;
 `;
 
-export const ButtonsGroup = styled.div`
+export const ButtonsGroup = styled.div<{ $end?: boolean }>`
     display: flex;
     flex-flow: row wrap;
     gap: 8px;
+
+    ${({ $end }) =>
+        $end &&
+        css`
+            margin-inline-start: auto;
+            justify-content: flex-end;
+            align-items: center;
+        `}
 `;
 
 export const ActionButton = styled.div<{ $disabled?: boolean }>`
@@ -156,8 +164,10 @@ export const BigActionButton = styled(ActionButton)<{
     $loading?: boolean;
     $disabled?: boolean;
     $hasErrors?: boolean;
+    $compact?: boolean;
 }>`
-    min-width: 100px;
+    min-width: ${({ $compact }) => ($compact ? '36px' : '100px')};
+    min-height: ${({ $compact }) => ($compact ? '36px' : '32px')};
 
     ${({ $hasErrors }) =>
         $hasErrors &&
@@ -178,6 +188,13 @@ export const BigActionButton = styled(ActionButton)<{
             opacity: 0.7;
             pointer-events: none;
         `}
+`;
+
+export const ActionSpinner = styled(Spinner)`
+    width: 16px;
+    height: 16px;
+    border: 2px solid rgb(255 255 255 / 35%);
+    border-top-color: currentColor;
 `;
 
 export const ModeToggle = styled.button`

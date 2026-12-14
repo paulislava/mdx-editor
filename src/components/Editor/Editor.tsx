@@ -19,6 +19,7 @@ import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
 import { VisualEditor } from '../VisualEditor/VisualEditor';
 
 import { EditorErrorDialog } from './EditorErrorDialog';
+import { ActionIcon } from './ActionIcon';
 import * as S from './Editor.styled';
 import { EditorProps, Fragment } from './Editor.types';
 
@@ -326,6 +327,9 @@ const EditorInner: FC<EditorProps> = ({
         }
     }, [ref, isFixing, disabled]);
 
+    const autoFixLabel = isFixing ? 'Исправление…' : 'Исправить';
+    const autoFixIcon = isFixing ? <S.ActionSpinner aria-hidden="true" /> : <ActionIcon name="fix" />;
+
     return (
         <S.Container>
             <S.Label htmlFor={name}>{label}</S.Label>
@@ -452,32 +456,49 @@ const EditorInner: FC<EditorProps> = ({
                         </>
                     )}
                 </S.ButtonsGroup>
-                <S.ButtonsGroup>
+                <S.ButtonsGroup
+                    $end={visualModeEnabled}
+                    role={visualModeEnabled ? 'group' : undefined}
+                    aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
+                >
                     {adapter && (
                         <S.BigActionButton
                             as="button"
                             type="button"
+                            aria-label={visualModeEnabled ? autoFixLabel : undefined}
+                            title={visualModeEnabled ? 'Исправить MDX' : undefined}
+                            aria-busy={isFixing}
                             disabled={isFixing || !!disabled}
                             onClick={autoFixHandler}
                             $hasErrors={hasMdxErrors}
                             $loading={isFixing}
                             $disabled={isFixing || !!disabled}
+                            $compact={visualModeEnabled}
                         >
-                            {isFixing ? 'Исправление…' : 'Исправить'}
+                            {visualModeEnabled ? autoFixIcon : autoFixLabel}
                         </S.BigActionButton>
                     )}
                     <S.BigActionButton
                         as="button"
                         type="button"
+                        aria-label={visualModeEnabled ? 'Форматировать' : undefined}
+                        title={visualModeEnabled ? 'Форматировать MDX' : undefined}
                         onClick={formatHandler}
                         disabled={isFixing || !!disabled}
                         $disabled={isFixing || !!disabled}
+                        $compact={visualModeEnabled}
                     >
-                        Форматировать
+                        {visualModeEnabled ? <ActionIcon name="format" /> : 'Форматировать'}
                     </S.BigActionButton>
                     {!isVisual && <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />}
+                    <PreviewPopupButton
+                        keys={keys}
+                        previewUrl={previewUrl}
+                        value={value}
+                        iframeRef={previewRef}
+                        compact={visualModeEnabled}
+                    />
                     {toolbarActions}
-                    <PreviewPopupButton keys={keys} previewUrl={previewUrl} value={value} iframeRef={previewRef} />
                 </S.ButtonsGroup>
             </S.Buttons>
 

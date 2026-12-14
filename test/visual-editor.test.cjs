@@ -10,7 +10,7 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     pretendToBeVisual: true,
 });
 for (const name of ['window', 'document', 'navigator', 'MutationObserver', 'DOMParser',
-    'HTMLElement', 'Node', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+    'HTMLElement', 'Node', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage']) {
     Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? dom.window : dom.window[name] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -223,6 +223,61 @@ test('an explicit visual default opens formatted content and only manual switche
         await act(async () => button.click());
         assert.equal(button.getAttribute('aria-pressed'), 'false');
         assert.deepEqual(changes, [false]);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the visual editing surface uses its own inset focus treatment and clears it on blur', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Заголовок',
+            visualModeEnabled: true,
+            defaultVisualMode: true,
+            onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const button = container.querySelector('button[aria-label="Визуальный режим"]');
+        await act(async () => content.focus());
+        assert.equal(document.activeElement, content);
+        assert.equal(getComputedStyle(content).outline, 'none');
+        assert.match(getComputedStyle(content).boxShadow, /^inset /);
+        await act(async () => button.focus());
+        assert.doesNotMatch(getComputedStyle(content).boxShadow, /^inset /);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the MDX action row uses named icon buttons and ends with the service picker', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Заголовок',
+            visualModeEnabled: true,
+            previewUrl: '/storybook',
+            autoFixAdapter: { async fix() { return { fixedSource: '# Заголовок', changes: [] }; } },
+            toolbarActions: React.createElement('button', { type: 'button' }, 'Все сервисы'),
+            onChange() {},
+        })));
+        const actions = container.querySelector('[aria-label="Действия с MDX"]');
+        assert.ok(actions, 'Панель должна содержать отдельную группу действий с MDX');
+        for (const name of ['Исправить', 'Форматировать', 'Предпросмотр']) {
+            const button = actions.querySelector(`button[aria-label="${name}"]`);
+            assert.ok(button?.querySelector('svg'), 'Действие должно быть доступной кнопкой с иконкой');
+            assert.equal(button.textContent.trim(), '');
+        }
+        assert.equal(actions.lastElementChild.textContent, 'Все сервисы');
+        assert.equal(getComputedStyle(actions).getPropertyValue('margin-inline-start'), 'auto');
     } finally {
         await act(async () => root.unmount());
         container.remove();

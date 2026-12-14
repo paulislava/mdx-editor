@@ -3,6 +3,7 @@ import React, { useState, FC, RefObject, useEffect, useMemo } from 'react';
 import * as S from '../PreviewPopup/PreviewPopup.styled';
 import { useSetFalse, useSetTrue } from '../../hooks/booleans';
 import { BigActionButton } from '../Editor/Editor.styled';
+import { ActionIcon } from '../Editor/ActionIcon';
 import { Popup } from '../Popup/Popup';
 import { getPreviewOrigin } from '../../utils/getPreviewOrigin';
 
@@ -11,9 +12,10 @@ type PreviewPopupButtonProps = {
     iframeRef: RefObject<HTMLIFrameElement>;
     value?: string;
     keys?: string[];
+    compact?: boolean;
 };
 
-export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, iframeRef, value, keys }) => {
+export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, iframeRef, value, keys, compact }) => {
     const [isOpen, setIsOpen] = useState(false);
 
     const close = useSetFalse(setIsOpen);
@@ -50,8 +52,17 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
 
     return (
         <>
-            <BigActionButton as="button" type="button" aria-expanded={isOpen} $open={isOpen} onClick={open}>
-                Предпросмотр
+            <BigActionButton
+                as="button"
+                type="button"
+                aria-label={compact ? 'Предпросмотр' : undefined}
+                title={compact ? 'Предпросмотр' : undefined}
+                aria-expanded={isOpen}
+                $compact={compact}
+                $open={isOpen}
+                onClick={open}
+            >
+                {compact ? <ActionIcon name="preview" /> : 'Предпросмотр'}
             </BigActionButton>
 
             <Popup isOpen={isOpen} onClose={close} title="Предпросмотр" keys={finalKeys} resizable>

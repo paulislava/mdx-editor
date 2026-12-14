@@ -42,7 +42,7 @@ export const Surface = styled.div`
         opacity: 0.6;
     }
 
-    :focus-visible {
+    :is(button, input, select, a):focus-visible {
         outline: 2px solid var(--mdx-accent);
         outline-offset: 2px;
     }
@@ -53,8 +53,18 @@ export const Surface = styled.div`
         overflow: auto;
         padding: 16px;
         line-height: 1.55;
-        outline-offset: -2px;
         overflow-wrap: anywhere;
+    }
+
+    .tiptap:focus {
+        outline: none;
+        background-color: color-mix(in srgb, var(--mdx-background) 97%, var(--mdx-accent));
+        box-shadow: inset 2px 0 0 color-mix(in srgb, var(--mdx-accent) 65%, var(--mdx-border));
+
+        @media (forced-colors: active) {
+            outline: 2px solid Highlight;
+            outline-offset: -2px;
+        }
     }
 
     .tiptap p {
