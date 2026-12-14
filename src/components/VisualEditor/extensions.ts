@@ -2,6 +2,7 @@ import { Extension, Mark, Node, type Extensions } from '@tiptap/core';
 import { Code } from '@tiptap/extension-code';
 import { StarterKit } from '@tiptap/starter-kit';
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
+import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model';
 import type { NodeViewConstructor } from '@tiptap/pm/view';
 
 const source = Extension.create({
@@ -73,6 +74,34 @@ function componentTitle(name: string, count: number) {
     return `${name} · ${count} ${forms[attributePlural.select(count)] ?? 'атрибутов'}`;
 }
 
+function componentSettings(name: string): DOMOutputSpec {
+    const label = `Настройки компонента ${name}`;
+
+    return [
+        'button',
+        {
+            'data-mdx-component-settings': '',
+            'aria-label': label,
+            title: label,
+            type: 'button',
+            contenteditable: 'false',
+        },
+        [
+            'http://www.w3.org/2000/svg svg',
+            { 'aria-hidden': 'true', viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none' },
+            [
+                'path',
+                {
+                    d: 'M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4',
+                    stroke: 'currentColor',
+                    'stroke-width': '1.75',
+                    'stroke-linecap': 'round',
+                },
+            ],
+        ],
+    ];
+}
+
 function component(inline: boolean) {
     return Node.create({
         name: inline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -94,6 +123,11 @@ function component(inline: boolean) {
                 const tag = inline ? 'span' : 'div';
                 const dom = document.createElement(tag);
                 const button = document.createElement('button');
+                const header = document.createElement('span');
+                const settings = DOMSerializer.renderSpec(
+                    document,
+                    componentSettings(node.attrs.displayLabel || node.attrs.name),
+                ).dom;
                 const text = document.createTextNode('');
                 const count = document.createElement('span');
                 const caret = document.createTextNode('');
@@ -107,7 +141,10 @@ function component(inline: boolean) {
                 button.append(text, count, caret);
                 button.style.cursor = 'pointer';
                 contentDOM.dataset.mdxComponentContent = '';
-                dom.append(button, contentDOM);
+                header.dataset.mdxComponentHeader = '';
+                header.contentEditable = 'false';
+                header.append(button, settings);
+                dom.append(header, contentDOM);
                 let currentNode = node;
                 let expanded = true;
                 const render = () => {
@@ -198,10 +235,10 @@ function component(inline: boolean) {
 
                         return true;
                     },
-                    stopEvent: (event) => button.contains(event.target as globalThis.Node),
+                    stopEvent: (event) => header.contains(event.target as globalThis.Node),
                     ignoreMutation: (mutation) =>
-                        mutation.target === button ||
-                        button.contains(mutation.target) ||
+                        mutation.target === header ||
+                        header.contains(mutation.target) ||
                         (mutation.type === 'attributes' &&
                             mutation.target === contentDOM &&
                             mutation.attributeName === 'hidden'),
@@ -254,6 +291,7 @@ function opaque(inline: boolean) {
                     { 'data-mdx-component-card-label': '' },
                     componentTitle(node.attrs.displayLabel || node.attrs.label, node.attrs.attributeCount),
                 ],
+                componentSettings(node.attrs.displayLabel || node.attrs.label),
             ];
         },
     });

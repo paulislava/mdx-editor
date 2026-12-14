@@ -755,6 +755,37 @@ test('double-click opens the nested component attributes and shows both counts',
     }
 });
 
+test('settings buttons open the correct nested or inline component without folding it', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '<Panel>\n\nТекст <Badge kind="short" /> дальше\n\n</Panel>\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const fold = content.querySelector('button[aria-label="Свернуть Panel"]');
+        const panelSettings = content.querySelector('button[aria-label="Настройки компонента Panel"]');
+        const badgeSettings = content.querySelector('button[aria-label="Настройки компонента Badge"]');
+        assert.ok(panelSettings && badgeSettings);
+        assert.ok(badgeSettings.closest('p'));
+        await act(async () => panelSettings.click());
+        const dialog = document.querySelector('dialog[open]');
+        assert.equal(dialog.querySelector('h2').textContent, 'Атрибуты компонента Panel');
+        assert.equal(fold.getAttribute('aria-expanded'), 'true');
+        await act(async () => dialog.dispatchEvent(new window.Event('cancel', { cancelable: true })));
+        await act(async () => badgeSettings.click());
+        assert.equal(document.querySelector('dialog[open] h2').textContent, 'Атрибуты компонента Badge');
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('selecting an unchanged fragment in visual mode inserts a linked card and undo removes the link', async () => {
     const container = document.createElement('div');
     document.body.append(container);

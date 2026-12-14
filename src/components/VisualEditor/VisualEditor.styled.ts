@@ -211,6 +211,25 @@ export const Surface = styled.div`
         outline: none;
     }
 
+    .tiptap [data-mdx-component-header] {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+    }
+
+    .tiptap button[data-mdx-component-settings] {
+        min-width: 24px;
+        min-height: 24px;
+        padding: 2px;
+        color: var(--mdx-muted);
+        vertical-align: middle;
+    }
+
+    .tiptap[contenteditable='false'] button[data-mdx-component-settings] {
+        display: none;
+    }
+
     .tiptap button[data-mdx-component-label] {
         display: inline-flex;
         align-items: center;
@@ -248,6 +267,8 @@ export const Surface = styled.div`
     }
 
     .tiptap [data-mdx-component-card-label] {
+        display: inline-block;
+        margin-inline-end: 4px;
         white-space: nowrap;
         color: var(--mdx-muted);
         font: 0.85em monospace;

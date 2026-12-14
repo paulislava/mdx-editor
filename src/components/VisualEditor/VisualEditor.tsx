@@ -792,6 +792,12 @@ function VisualDocument({
         setAttributeEdit({ source, draft, position: component.position, sourceId: component.sourceId });
     };
 
+    const openComponentSettings = (component: Element | null | undefined) => {
+        if (editor && component && selectVisualNode(editor, component)) {
+            openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
+        }
+    };
+
     return (
         <>
             {editor && (
@@ -864,24 +870,27 @@ function VisualDocument({
 
                         return;
                     }
+                    const settings = event.target.closest('[data-mdx-component-settings]');
+
+                    if (settings) {
+                        event.preventDefault();
+                        openComponentSettings(settings.closest('[data-mdx-component], [data-mdx-component-card]'));
+
+                        return;
+                    }
                     const attribute = event.target.closest(
                         '[data-mdx-component-card-label], [data-mdx-component-label]',
                     );
-                    const card = attribute?.closest('[data-mdx-component-card]');
-
-                    if (card && selectVisualNode(editor, card)) {
-                        openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
-                    }
+                    openComponentSettings(attribute?.closest('[data-mdx-component-card]'));
                 }}
                 onDoubleClick={(event) => {
                     if (!editor?.isEditable || !(event.target instanceof Element)) return;
                     const heading = event.target.closest('[data-mdx-component-label]');
                     const component = heading?.closest('[data-mdx-component]:not([data-mdx-component-card])');
 
-                    if (component && selectVisualNode(editor, component)) {
-                        event.preventDefault();
-                        openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
-                    }
+                    if (!component) return;
+                    event.preventDefault();
+                    openComponentSettings(component);
                 }}
             />
             {editor && diagnosticTargets.length > 0 && (

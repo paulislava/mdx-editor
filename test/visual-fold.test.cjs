@@ -27,7 +27,9 @@ test('nested block and inline JSX containers fold independently without editing 
         const controls = element.querySelectorAll('button[data-mdx-component-label]');
         assert.equal(controls.length, 2);
         const [outer, inner] = controls;
-        const innerContent = inner.nextElementSibling;
+        const componentContent = (button) => button.closest('[data-mdx-component]').querySelector(':scope > [data-mdx-component-content]');
+        const innerContent = componentContent(inner);
+        const outerContent = componentContent(outer);
         assert.equal(inner.getAttribute('aria-expanded'), 'true');
         assert.ok(inner.title);
         let innerPosition;
@@ -38,9 +40,9 @@ test('nested block and inline JSX containers fold independently without editing 
         assert.equal(inner.getAttribute('aria-expanded'), 'false');
         assert.equal(innerContent.hidden, true);
         outer.click();
-        assert.equal(outer.nextElementSibling.hidden, true);
+        assert.equal(outerContent.hidden, true);
         outer.click();
-        assert.equal(outer.nextElementSibling.hidden, false);
+        assert.equal(outerContent.hidden, false);
         assert.equal(innerContent.hidden, true);
         inner.click();
         assert.equal(innerContent.hidden, false);

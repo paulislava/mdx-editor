@@ -203,9 +203,11 @@ export function revealVisualDiagnostic(editor: Editor, { from, to }: VisualDiagn
     if (!(element instanceof HTMLElement)) return;
     for (let parent = element.parentElement; parent && parent !== view.dom; parent = parent.parentElement) {
         if (parent.matches('[data-mdx-component-content][hidden]')) {
-            const label = parent.previousElementSibling;
+            const label = parent.parentElement?.querySelector<HTMLButtonElement>(
+                ':scope > [data-mdx-component-header] > button[data-mdx-component-label]',
+            );
 
-            if (label?.matches('button[data-mdx-component-label]')) (label as HTMLButtonElement).click();
+            label?.click();
         }
     }
     const { state } = view;
