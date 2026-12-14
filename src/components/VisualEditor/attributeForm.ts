@@ -219,11 +219,12 @@ export function isAttributeName(name: string): boolean {
 }
 
 function appendAttribute(opening: string, attribute: string): string {
-    const end = /\s*\/?\s*>$/.exec(opening)?.index;
+    if (!opening.endsWith('>')) throw new Error('Некорректный открывающий тег');
 
-    if (end == null) throw new Error('Некорректный открывающий тег');
+    const beforeCloser = opening.slice(0, -1).trimEnd();
+    const prefix = beforeCloser.endsWith('/') ? beforeCloser.slice(0, -1).trimEnd() : beforeCloser;
 
-    return `${opening.slice(0, end)} ${attribute}${opening.slice(end)}`;
+    return `${prefix} ${attribute}${opening.slice(prefix.length)}`;
 }
 
 export function rawAttributeValue(field: AttributeField): string {
