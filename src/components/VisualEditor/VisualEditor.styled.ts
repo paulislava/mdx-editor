@@ -17,8 +17,8 @@ export const Surface = styled.div`
     border-top-right-radius: 0;
     margin-block-end: 1rem;
 
-    button,
-    input,
+    button:not([role='checkbox']),
+    input:not([type='checkbox']),
     select {
         font: inherit;
         color: inherit;
@@ -30,7 +30,7 @@ export const Surface = styled.div`
         padding-inline: 8px;
     }
 
-    button {
+    button:not([role='checkbox']) {
         display: inline-grid;
         place-items: center;
     }
@@ -239,7 +239,18 @@ export const Surface = styled.div`
     }
 
     .tiptap [contenteditable='false'] [data-mdx-attribute-value] {
-        cursor: text;
+        cursor: pointer;
+    }
+
+    .tiptap [data-mdx-boolean] {
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+        pointer-events: none;
+    }
+
+    .tiptap [data-mdx-boolean]:has([role='checkbox']) > input {
+        display: none;
     }
 
     .tiptap [data-mdx-diagnostic='error'] {
@@ -314,4 +325,14 @@ export const Diagnostics = styled.details`
 
 export const Status = styled.p`
     padding: 8px;
+`;
+
+export const AttributeSurface = styled(Surface)`
+    margin: 0;
+    border: 0;
+
+    > [role='group'] {
+        padding: 0;
+        border: 0;
+    }
 `;

@@ -11,14 +11,23 @@ const { visualExtensions } = require('../src/components/VisualEditor/extensions.
 const { createVisualSession } = require('../src/components/VisualEditor/model.ts');
 
 test('карточки содержат таблицы атрибутов без вычисления JSX и сохраняют inline HTML', async () => {
-    const source = '<Card enabled title="Текст" count={globalThis.cardTest()} />\n\nТекст <Badge {...props} /> рядом\n\n<Empty value={foo}></Empty>\n';
+    const source = '<Card enabled title="Текст" count={globalThis.cardTest()} bold={false} p={"2x"} />\n\nТекст <Badge {...props} /> рядом\n\n<Empty value={foo}></Empty>\n';
     const session = await createVisualSession(source);
     const element = document.createElement('div');
     const editor = new Editor({ element, extensions: visualExtensions, content: session.content });
     try {
         const cards = element.querySelectorAll('[data-mdx-component-card]');
         assert.equal(cards.length, 3);
-        assert.equal(cards[0].querySelector('table').rows.length, 3);
+        assert.equal(cards[0].querySelector('[data-mdx-component-card-label]').textContent, 'Card');
+        assert.equal(cards[0].querySelector('table').rows.length, 5);
+        const values = cards[0].querySelectorAll('[data-mdx-attribute-value]');
+        assert.equal(values[1].textContent, 'Текст');
+        assert.equal(values[4].textContent, '2x');
+        for (const [cell, checked] of [[values[0], true], [values[3], false]]) {
+            const checkbox = cell.querySelector('input[type="checkbox"]');
+            assert.ok(checkbox?.disabled);
+            assert.equal(checkbox.checked, checked);
+        }
         assert.equal(cards[0].querySelectorAll('[data-mdx-attribute-value]')[2].textContent, '{globalThis.cardTest()}');
         assert.equal(cards[1].querySelector('[role=table]').tagName, 'SPAN');
         assert.equal(cards[1].querySelector('[role=cell]').textContent, '...');
@@ -40,7 +49,7 @@ test('карточки и контейнеры показывают подпис
     const editor = new Editor({ element, extensions: visualExtensions, content: session.content });
     try {
         const cardLabels = element.querySelectorAll('[data-mdx-component-card-label]');
-        assert.deepEqual(Array.from(cardLabels, (label) => label.textContent), ['Карточка', '<Legacy />']);
+        assert.deepEqual(Array.from(cardLabels, (label) => label.textContent), ['Карточка', 'Legacy']);
         const componentLabels = element.querySelectorAll('[data-mdx-component-label]');
         assert.match(componentLabels[0].textContent, /^Панель\s/);
         assert.equal(componentLabels[0].getAttribute('aria-label'), 'Свернуть Панель');
@@ -49,8 +58,8 @@ test('карточки и контейнеры показывают подпис
             ['Заголовок', 'enabled', 'Заголовок', 'value']);
         assert.equal(session.serialize(editor.getJSON()), source);
         assert.deepEqual(session.attributeRows('<Card title="Новый" enabled />'), [
-            { name: 'Заголовок', value: '"Новый"' },
-            { name: 'enabled', value: 'true' },
+            { name: 'Заголовок', value: 'Новый' },
+            { name: 'enabled', value: true },
         ]);
 
         const doc = editor.getJSON();

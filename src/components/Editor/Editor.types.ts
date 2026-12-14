@@ -112,6 +112,7 @@ export interface EditorProps extends EditorFieldProps {
     defaultVisualMode?: boolean;
     onVisualModeChange?: (enabled: boolean) => void;
     visualLabelId?: string;
+    renderReadOnlyCheckbox?: (props: { checked: boolean; label: string }) => ReactNode;
     renderHeadingSelect?: (props: HeadingSelectProps) => ReactNode;
     keys?: string[];
 }

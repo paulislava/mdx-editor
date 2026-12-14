@@ -10,7 +10,7 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     pretendToBeVisual: true,
 });
 for (const name of ['window', 'document', 'navigator', 'MutationObserver', 'DOMParser',
-    'HTMLElement', 'Node', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage']) {
+    'HTMLElement', 'Element', 'Node', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage']) {
     Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? dom.window : dom.window[name] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -463,9 +463,17 @@ test('visual component attributes can be opened and only their opening tag is ed
         const button = container.querySelector('button[aria-label="Атрибуты компонента"]');
         assert.ok(button && !button.disabled);
         await act(async () => button.click());
-        const panel = container.querySelector('[aria-label="Атрибуты компонента Card"]');
+        const dialog = document.querySelector('dialog[open][aria-modal="true"]');
+        assert.ok(dialog);
+        assert.equal(document.getElementById(dialog.getAttribute('aria-labelledby')).textContent, 'Атрибуты компонента Card');
+        const panel = dialog.querySelector('[aria-label="Атрибуты компонента Card"]');
         assert.ok(panel);
-        const code = panel.querySelector('.cm-content');
+        await act(async () => dialog.dispatchEvent(new window.Event('cancel', { cancelable: true })));
+        assert.equal(document.querySelector('dialog[open]'), null);
+        await act(async () => button.click());
+        const reopened = document.querySelector('dialog[open]');
+        assert.ok(reopened);
+        const code = reopened.querySelector('.cm-content');
         assert.match(code.textContent, /tone=\{config\.tone\}/);
         const { EditorView } = require('@codemirror/view');
         const view = EditorView.findFromDOM(code);
@@ -482,7 +490,7 @@ test('visual component attributes can be opened and only their opening tag is ed
             view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: draft } });
         });
         await act(async () => view.dispatch({ changes: { from: 0, to: draft.length, insert: draft.replace('Старая', 'Новая') } }));
-        const fold = panel.querySelector('button[aria-label="Свернуть атрибуты"]');
+        const fold = reopened.querySelector('button[aria-label="Свернуть атрибуты"]');
         assert.ok(fold);
         const draftRegion = document.getElementById(fold.getAttribute('aria-controls'));
         await act(async () => fold.click());
@@ -492,11 +500,39 @@ test('visual component attributes can be opened and only their opening tag is ed
         await act(async () => fold.click());
         assert.equal(draftRegion.hidden, false);
         assert.match(view.state.doc.toString(), /Новая/);
-        await act(async () => panel.querySelector('[aria-label="Применить атрибуты"]').click());
+        await act(async () => reopened.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(document.querySelector('dialog[open]'), null);
         assert.deepEqual(changed, [hidden + shown.replace('Старая', 'Новая')]);
         assert.ok(editor.can().undo());
         await act(async () => editor.commands.undo());
         assert.equal(changed.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('a read-only boolean renderer preserves the value and opens the attribute popup from the card', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '<DsplS p={"2x"} bold={false} data-check="after" />',
+            visualModeEnabled: true, defaultVisualMode: true,
+            renderReadOnlyCheckbox: ({ checked, label }) => React.createElement('button', {
+                role: 'checkbox', disabled: true, 'aria-checked': checked, 'aria-label': label,
+            }),
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const checkbox = content.querySelector('button[role="checkbox"][aria-label="bold"]');
+        assert.ok(checkbox?.disabled);
+        assert.equal(checkbox.getAttribute('aria-checked'), 'false');
+        await act(async () => checkbox.closest('[data-mdx-attribute-value]').click());
+        assert.ok(document.querySelector('dialog[open]'));
+        assert.deepEqual(changes, []);
     } finally {
         await act(async () => root.unmount());
         container.remove();

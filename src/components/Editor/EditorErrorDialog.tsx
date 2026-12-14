@@ -2,13 +2,13 @@ import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import styled from 'styled-components';
 
-const Surface = styled.dialog`
+const Surface = styled.dialog<{ $wide?: boolean }>`
     position: fixed;
     top: 50%;
     left: 50%;
     right: auto;
     bottom: auto;
-    width: min(460px, calc(100vw - 32px));
+    width: min(${({ $wide }) => ($wide ? '720px' : '460px')}, calc(100vw - 32px));
     height: fit-content;
     max-height: calc(100vh - 32px);
     margin: 0;
@@ -25,20 +25,20 @@ const Surface = styled.dialog`
         background: rgba(0, 0, 0, 0.55);
     }
 
-    h2 {
+    > h2 {
         font-size: 18px;
         font-weight: bold;
         margin: 0 0 12px;
     }
 
-    p {
+    > p {
         margin: 0 0 20px;
         font-size: 14px;
         line-height: 1.5;
         white-space: pre-wrap;
     }
 
-    button {
+    > button {
         display: block;
         min-height: 36px;
         margin-inline-start: auto;
@@ -53,11 +53,12 @@ const Surface = styled.dialog`
 
 type Props = {
     title: string;
-    message: string;
+    message?: string;
+    children?: React.ReactNode;
     onClose(): void;
 };
 
-export function EditorErrorDialog({ title, message, onClose }: Props) {
+export function EditorDialog({ title, message, children, onClose }: Props) {
     const ref = useRef<HTMLDialogElement>(null);
     const labelId = useId();
     const descriptionId = useId();
@@ -79,19 +80,27 @@ export function EditorErrorDialog({ title, message, onClose }: Props) {
     return createPortal(
         <Surface
             ref={ref}
+            $wide={Boolean(children)}
+            aria-modal="true"
             aria-labelledby={labelId}
-            aria-describedby={descriptionId}
+            aria-describedby={message ? descriptionId : undefined}
             onCancel={(event) => {
                 event.preventDefault();
                 dismiss();
             }}
         >
             <h2 id={labelId}>{title}</h2>
-            <p id={descriptionId}>{message}</p>
-            <button type="button" onClick={dismiss}>
-                Закрыть
-            </button>
+            {message && <p id={descriptionId}>{message}</p>}
+            {children || (
+                <button type="button" onClick={dismiss}>
+                    Закрыть
+                </button>
+            )}
         </Surface>,
         document.body,
     );
+}
+
+export function EditorErrorDialog(props: Omit<Props, 'children'>) {
+    return <EditorDialog {...props} />;
 }

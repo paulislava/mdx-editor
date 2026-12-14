@@ -20,11 +20,44 @@ import {
 import { LinkControls } from './VisualEditor.styled';
 
 const Draft = styled.div`
-    flex: 1;
-    min-width: min(100%, 12rem);
-    max-height: 12rem;
+    flex: 0 0 100%;
+    order: -1;
+    max-height: min(60vh, 520px);
     overflow: auto;
     border: 1px solid var(--mdx-border);
+    border-radius: 4px;
+    padding: 12px;
+
+    > [aria-label='Поля атрибутов'] {
+        display: grid;
+        gap: 12px;
+        margin-block-end: 12px;
+    }
+
+    > [aria-label='Поля атрибутов'] > div {
+        display: grid;
+        gap: 6px;
+    }
+
+    label {
+        display: grid;
+        gap: 4px;
+    }
+
+    input[type='checkbox'],
+    button {
+        justify-self: start;
+    }
+
+    textarea {
+        min-height: 36px;
+        resize: vertical;
+        padding: 6px 8px;
+        color: inherit;
+        background: var(--mdx-surface);
+        border: 1px solid var(--mdx-border);
+        border-radius: 4px;
+    }
 
     &[hidden] {
         display: none;

@@ -2,6 +2,7 @@ import { Extension, Mark, Node, type Extensions } from '@tiptap/core';
 import { Code } from '@tiptap/extension-code';
 import { StarterKit } from '@tiptap/starter-kit';
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
+import { DOMSerializer } from '@tiptap/pm/model';
 import type { NodeViewConstructor } from '@tiptap/pm/view';
 
 const source = Extension.create({
@@ -64,10 +65,9 @@ const headingAnnotation = Node.create({
     renderHTML: ({ node }) => ['span', { 'data-mdx-annotation': '', contenteditable: 'false' }, node.attrs.raw],
 });
 
-type AttributeRow = { name: string; value: string };
+type AttributeRow = { name: string; value: string | boolean };
 
-function attributeTable(rows: AttributeRow[], inline: boolean): any[] | undefined {
-    if (!rows?.length) return undefined;
+function attributeTable(rows: AttributeRow[], inline: boolean): [string, ...any[]] {
     const table = inline ? 'span' : 'table';
     const row = inline ? 'span' : 'tr';
     const cell = inline ? 'span' : 'td';
@@ -75,7 +75,20 @@ function attributeTable(rows: AttributeRow[], inline: boolean): any[] | undefine
         row,
         { 'data-mdx-attribute-row': '', ...(inline ? { role: 'row' } : {}) },
         [cell, { 'data-mdx-attribute-name': '', ...(inline ? { role: 'cell' } : {}) }, name],
-        [cell, { 'data-mdx-attribute-value': '', ...(inline ? { role: 'cell' } : {}) }, value],
+        [
+            cell,
+            { 'data-mdx-attribute-value': '', ...(inline ? { role: 'cell' } : {}) },
+            typeof value === 'boolean'
+                ? [
+                      'span',
+                      { 'data-mdx-boolean': String(value), 'data-mdx-boolean-label': name },
+                      [
+                          'input',
+                          { type: 'checkbox', disabled: '', 'aria-label': name, ...(value ? { checked: '' } : {}) },
+                      ],
+                  ]
+                : value,
+        ],
     ]);
 
     return [
@@ -121,10 +134,10 @@ function component(inline: boolean) {
                 const render = () => {
                     const name = currentNode.attrs.name || '…';
                     const description = currentNode.attrs.displayLabel;
-                    const label = description || `<${name}>`;
+                    const card = currentNode.attrs.componentCard;
+                    const label = description || (card ? name : `<${name}>`);
                     const accessibleName = description || name;
                     const action = expanded ? 'Свернуть' : 'Развернуть';
-                    const card = currentNode.attrs.componentCard;
 
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
@@ -133,28 +146,7 @@ function component(inline: boolean) {
                     const rows = currentNode.attrs.attributeRows as AttributeRow[];
 
                     if (card && rows?.length) {
-                        const table = document.createElement(inline ? 'span' : 'table');
-                        table.dataset.mdxAttributeTable = '';
-
-                        if (inline) table.setAttribute('role', 'table');
-                        const body = inline ? table : table.appendChild(document.createElement('tbody'));
-                        rows.forEach(({ name: key, value }) => {
-                            const row = document.createElement(inline ? 'span' : 'tr');
-                            row.dataset.mdxAttributeRow = '';
-
-                            if (inline) row.setAttribute('role', 'row');
-                            [key, value].forEach((text, index) => {
-                                const cell = document.createElement(inline ? 'span' : 'td');
-
-                                if (index) cell.dataset.mdxAttributeValue = '';
-                                else cell.dataset.mdxAttributeName = '';
-
-                                if (inline) cell.setAttribute('role', 'cell');
-                                cell.textContent = text;
-                                row.appendChild(cell);
-                            });
-                            body.appendChild(row);
-                        });
+                        const table = DOMSerializer.renderSpec(document, attributeTable(rows, inline)).dom;
                         attributesDOM.appendChild(table);
                     }
 
@@ -273,7 +265,8 @@ function opaque(inline: boolean) {
             const attrs = { 'data-mdx-opaque': '', contenteditable: 'false', title: node.attrs.raw };
 
             if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
-            const table = attributeTable(node.attrs.attributeRows, inline);
+            const rows = node.attrs.attributeRows as AttributeRow[];
+            const table = rows?.length ? attributeTable(rows, inline) : undefined;
 
             return [
                 inline ? 'span' : 'div',

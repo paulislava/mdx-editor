@@ -45,6 +45,7 @@ const EditorInner: FC<EditorProps> = ({
     defaultVisualMode = false,
     onVisualModeChange,
     visualLabelId,
+    renderReadOnlyCheckbox,
     renderHeadingSelect,
     keys,
 }) => {
@@ -647,6 +648,7 @@ const EditorInner: FC<EditorProps> = ({
                             }}
                             readOnly={!!disabled || isFixing}
                             onImportError={handleVisualError}
+                            renderReadOnlyCheckbox={renderReadOnlyCheckbox}
                             renderHeadingSelect={renderHeadingSelect}
                             attributeLanguage={mdxLanguage}
                             components={components}

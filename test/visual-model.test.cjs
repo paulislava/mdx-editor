@@ -392,7 +392,7 @@ test('компоненты без детей показывают исходны
     const session = await open(input);
     const [self, paired] = session.content.content;
     assert.deepEqual(self.attrs.attributeRows, [
-        { name: 'enabled', value: 'true' }, { name: 'title', value: '"Текст"' },
+        { name: 'enabled', value: true }, { name: 'title', value: 'Текст' },
         { name: 'count', value: '{1 + 2}' }, { name: '...', value: '{...props}' },
     ]);
     assert.equal(paired.attrs.componentCard, true);

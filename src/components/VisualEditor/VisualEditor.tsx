@@ -11,7 +11,7 @@ import { ActionIcon } from '../Editor/ActionIcon';
 import type { EditorProps, Fragment, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
 import { CHILDREN_PROP } from '../../constants';
 import { componentAttributes, componentDescription } from '../../utils/componentManifest';
-import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
+import { EditorDialog, EditorErrorDialog } from '../Editor/EditorErrorDialog';
 
 import { createVisualSession } from './model';
 import { visualExtensions } from './extensions';
@@ -24,6 +24,7 @@ import {
     setVisualDiagnostics,
     visualDiagnosticsExtension,
 } from './diagnostics';
+import { AttributeCheckboxes } from './AttributeCheckboxes';
 import * as S from './VisualEditor.styled';
 
 type Session = Awaited<ReturnType<typeof createVisualSession>>;
@@ -36,6 +37,7 @@ type Props = {
     onChange(source: string): void;
     onImportError(message: string): void;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
+    renderReadOnlyCheckbox?: EditorProps['renderReadOnlyCheckbox'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
     fragments?: Fragment[];
@@ -470,6 +472,7 @@ function VisualDocument({
     session,
     readOnly,
     renderHeadingSelect,
+    renderReadOnlyCheckbox,
     attributeLanguage,
     components,
     sourceValue,
@@ -483,6 +486,7 @@ function VisualDocument({
     session: Session;
     readOnly: boolean;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
+    renderReadOnlyCheckbox?: EditorProps['renderReadOnlyCheckbox'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
     sourceValue: string;
@@ -698,6 +702,11 @@ function VisualDocument({
         }
     };
 
+    const closeAttributes = () => {
+        setAttributeEdit(undefined);
+        editor?.commands.focus();
+    };
+
     const openAttributes = async () => {
         if (!editor?.isEditable || readOnly) return;
         const component = selectedComponent(editor.state);
@@ -740,40 +749,45 @@ function VisualDocument({
                 />
             )}
             {attributeEdit && editor && !readOnly && (
-                <VisualAttributesEditor
-                    draft={attributeEdit.draft}
-                    language={attributeLanguage}
-                    attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
-                    componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
-                    onClose={() => {
-                        setAttributeEdit(undefined);
-                        editor.commands.focus();
-                    }}
-                    onApply={async (source, opening) => {
-                        const { position, sourceId } = attributeEdit;
-                        const node = editor.state.doc.nodeAt(position);
+                <EditorDialog
+                    title={`Атрибуты компонента ${
+                        componentDescription(components?.[attributeEdit.draft.name]) || attributeEdit.draft.name
+                    }`}
+                    onClose={closeAttributes}
+                >
+                    <S.AttributeSurface>
+                        <VisualAttributesEditor
+                            draft={attributeEdit.draft}
+                            language={attributeLanguage}
+                            attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
+                            componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
+                            onClose={closeAttributes}
+                            onApply={async (source, opening) => {
+                                const { position, sourceId } = attributeEdit;
+                                const node = editor.state.doc.nodeAt(position);
 
-                        if (
-                            session.serialize(editor.getJSON()) !== attributeEdit.source ||
-                            node?.attrs.sourceId !== sourceId
-                        ) {
-                            throw new Error('MDX изменился. Откройте атрибуты заново.');
-                        }
+                                if (
+                                    session.serialize(editor.getJSON()) !== attributeEdit.source ||
+                                    node?.attrs.sourceId !== sourceId
+                                ) {
+                                    throw new Error('MDX изменился. Откройте атрибуты заново.');
+                                }
 
-                        if (source !== attributeEdit.source) {
-                            const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
-                            const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
-                                ...node.attrs,
-                                [field]: opening,
-                                attributeRows: session.attributeRows(opening),
-                            });
-                            session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
-                            editor.view.dispatch(closeHistory(transaction));
-                        }
-                        setAttributeEdit(undefined);
-                        editor.commands.focus();
-                    }}
-                />
+                                if (source !== attributeEdit.source) {
+                                    const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
+                                    const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
+                                        ...node.attrs,
+                                        [field]: opening,
+                                        attributeRows: session.attributeRows(opening),
+                                    });
+                                    session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
+                                    editor.view.dispatch(closeHistory(transaction));
+                                }
+                                closeAttributes();
+                            }}
+                        />
+                    </S.AttributeSurface>
+                </EditorDialog>
             )}
             {error && (
                 <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
@@ -802,6 +816,9 @@ function VisualDocument({
                     openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
                 }}
             />
+            {editor && renderReadOnlyCheckbox && (
+                <AttributeCheckboxes editor={editor} renderCheckbox={renderReadOnlyCheckbox} />
+            )}
             {editor && diagnosticTargets.length > 0 && (
                 <S.Diagnostics>
                     <summary>Замечания предпросмотра ({diagnosticTargets.length})</summary>
@@ -842,6 +859,7 @@ export function VisualEditor({
     onChange,
     onImportError,
     renderHeadingSelect,
+    renderReadOnlyCheckbox,
     attributeLanguage,
     components,
     fragments,
@@ -892,6 +910,7 @@ export function VisualEditor({
                     session={loaded.session}
                     readOnly={readOnly}
                     renderHeadingSelect={renderHeadingSelect}
+                    renderReadOnlyCheckbox={renderReadOnlyCheckbox}
                     attributeLanguage={attributeLanguage}
                     components={components}
                     sourceValue={value}

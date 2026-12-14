@@ -38,7 +38,7 @@ export type VisualSource = {
     components?: MdxComponents | null;
 };
 
-type AttributeRow = { name: string; value: string };
+type AttributeRow = { name: string; value: string | boolean };
 type JsxAttribute = {
     type?: string;
     name?: string;
@@ -88,7 +88,13 @@ function attributeRowsFromNode(source: string, node: VisualMdxNode, components?:
         return [
             {
                 name: label || attribute.name,
-                value: description || (rest.startsWith('=') ? rest.slice(1).trim() : 'true'),
+                value:
+                    typeof literal === 'boolean'
+                        ? literal
+                        : description ??
+                          (typeof literal === 'string' || typeof literal === 'number'
+                              ? String(literal)
+                              : rest.slice(1).trim()),
             },
         ];
     });
@@ -279,7 +285,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 type: isInline ? 'mdxInline' : 'mdxBlock',
                 attrs: {
                     raw: raw(ast),
-                    label: `<${ast.name ?? '…'} />`,
+                    label: ast.name ?? '…',
                     displayLabel,
                     componentCard: true,
                     attributeRows,
@@ -762,7 +768,7 @@ export async function createVisualSession(
                       type: inline ? 'mdxInline' : 'mdxBlock',
                       attrs: {
                           raw: `<${name} />`,
-                          label: `<${name} />`,
+                          label: name,
                           displayLabel,
                           sourceId,
                           componentCard: true,
