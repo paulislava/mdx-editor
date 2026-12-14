@@ -90,6 +90,10 @@ export const Surface = styled.div`
         margin-block: 0.8em 0.4em;
     }
 
+    .tiptap > :first-child {
+        margin-block-start: 0;
+    }
+
     .tiptap ul {
         list-style: disc;
     }
