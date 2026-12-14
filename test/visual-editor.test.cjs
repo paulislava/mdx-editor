@@ -877,3 +877,45 @@ test('Delete selects a neighboring block component and removes its nested conten
         container.remove();
     }
 });
+
+test('closing changed attributes asks before discarding and never updates MDX', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '<Card title="старое" />', visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        await act(async () => content.querySelector('[data-mdx-component-card-label]').click());
+        const popup = document.querySelector('dialog[open]');
+        const name = popup.querySelector('[aria-label="Имя атрибута: title"]');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(name, 'heading');
+            name.dispatchEvent(new window.Event('input', { bubbles: true }));
+        });
+        await act(async () => popup.querySelector('button[aria-label="Закрыть атрибуты"]').click());
+        const confirm = [...document.querySelectorAll('dialog[open]')].find(dialog =>
+            dialog.querySelector('h2')?.textContent === 'Закрыть без сохранения?',
+        );
+        assert.ok(confirm);
+        assert.deepEqual(changes, []);
+        const keep = [...confirm.querySelectorAll('button')].find(button => button.textContent === 'Продолжить редактирование');
+        await act(async () => keep.click());
+        assert.equal(name.value, 'heading');
+        assert.ok(popup.open);
+        await act(async () => popup.dispatchEvent(new window.Event('cancel', { cancelable: true })));
+        const discard = [...document.querySelectorAll('dialog[open] button')].find(button =>
+            button.textContent === 'Закрыть без сохранения',
+        );
+        assert.ok(discard);
+        await act(async () => discard.click());
+        assert.ok(!document.querySelector('dialog[open]'));
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

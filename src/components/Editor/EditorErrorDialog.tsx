@@ -55,10 +55,11 @@ type Props = {
     title: string;
     message?: string;
     children?: React.ReactNode;
+    compact?: boolean;
     onClose(): void;
 };
 
-export function EditorDialog({ title, message, children, onClose }: Props) {
+export function EditorDialog({ title, message, children, compact, onClose }: Props) {
     const ref = useRef<HTMLDialogElement>(null);
     const labelId = useId();
     const descriptionId = useId();
@@ -72,27 +73,22 @@ export function EditorDialog({ title, message, children, onClose }: Props) {
         else dialog.open = true;
     }, []);
 
-    const dismiss = () => {
-        ref.current?.close?.();
-        onClose();
-    };
-
     return createPortal(
         <Surface
             ref={ref}
-            $wide={Boolean(children)}
+            $wide={Boolean(children) && !compact}
             aria-modal="true"
             aria-labelledby={labelId}
             aria-describedby={message ? descriptionId : undefined}
             onCancel={(event) => {
                 event.preventDefault();
-                dismiss();
+                onClose();
             }}
         >
             <h2 id={labelId}>{title}</h2>
             {message && <p id={descriptionId}>{message}</p>}
             {children || (
-                <button type="button" onClick={dismiss}>
+                <button type="button" onClick={onClose}>
                     Закрыть
                 </button>
             )}

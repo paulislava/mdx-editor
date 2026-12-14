@@ -11,7 +11,7 @@ import { ActionIcon } from '../Editor/ActionIcon';
 import type { EditorProps, Fragment, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
 import { CHILDREN_PROP } from '../../constants';
 import { componentAttributes, componentDescription } from '../../utils/componentManifest';
-import { EditorDialog, EditorErrorDialog } from '../Editor/EditorErrorDialog';
+import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
 
 import { createVisualSession } from './model';
 import { visualExtensions } from './extensions';
@@ -770,7 +770,6 @@ function VisualDocument({
         }
     };
 
-    const AttributeDialog = attributeControls?.dialog ?? EditorDialog;
     const closeAttributes = () => {
         setAttributeEdit(undefined);
         editor?.commands.focus();
@@ -818,46 +817,38 @@ function VisualDocument({
                 />
             )}
             {attributeEdit && editor && !readOnly && (
-                <AttributeDialog
-                    title={`Атрибуты компонента ${
-                        componentDescription(components?.[attributeEdit.draft.name]) || attributeEdit.draft.name
-                    }`}
+                <VisualAttributesEditor
+                    inDialog
+                    draft={attributeEdit.draft}
+                    controls={attributeControls}
+                    language={attributeLanguage}
+                    attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
+                    componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
                     onClose={closeAttributes}
-                >
-                    <S.AttributeSurface>
-                        <VisualAttributesEditor
-                            draft={attributeEdit.draft}
-                            controls={attributeControls}
-                            language={attributeLanguage}
-                            attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
-                            componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
-                            onClose={closeAttributes}
-                            onApply={async (source, opening) => {
-                                const { position, sourceId } = attributeEdit;
-                                const node = editor.state.doc.nodeAt(position);
+                    onApply={async (source, opening) => {
+                        const { position, sourceId } = attributeEdit;
+                        const node = editor.state.doc.nodeAt(position);
 
-                                if (
-                                    session.serialize(editor.getJSON()) !== attributeEdit.source ||
-                                    node?.attrs.sourceId !== sourceId
-                                ) {
-                                    throw new Error('MDX изменился. Откройте атрибуты заново.');
-                                }
+                        if (
+                            session.serialize(editor.getJSON()) !== attributeEdit.source ||
+                            node?.attrs.sourceId !== sourceId
+                        ) {
+                            throw new Error('MDX изменился. Откройте атрибуты заново.');
+                        }
 
-                                if (source !== attributeEdit.source) {
-                                    const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
-                                    const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
-                                        ...node.attrs,
-                                        [field]: opening,
-                                        attributeCount: session.attributeCount(opening),
-                                    });
-                                    session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
-                                    editor.view.dispatch(closeHistory(transaction));
-                                }
-                                closeAttributes();
-                            }}
-                        />
-                    </S.AttributeSurface>
-                </AttributeDialog>
+                        if (source !== attributeEdit.source) {
+                            const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
+                            const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
+                                ...node.attrs,
+                                [field]: opening,
+                                attributeCount: session.attributeCount(opening),
+                            });
+                            session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
+                            editor.view.dispatch(closeHistory(transaction));
+                        }
+                        closeAttributes();
+                    }}
+                />
             )}
             {error && (
                 <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />

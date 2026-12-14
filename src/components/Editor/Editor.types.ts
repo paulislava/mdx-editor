@@ -129,7 +129,10 @@ export type AttributeTooltipProps = { text: string; children: ReactElement };
 
 export type AttributeApplyProps = { disabled: boolean; onClick(): void };
 
+export type AttributeDiscardProps = { onCancel(): void; onDiscard(): void };
+
 export type AttributeControls = {
+    confirmDiscard?(props: AttributeDiscardProps): ReactNode;
     apply?(props: AttributeApplyProps): ReactNode;
     input?(props: AttributeInputProps): ReactNode;
     tooltip?(props: AttributeTooltipProps): ReactNode;

@@ -11,10 +11,12 @@ import type {
     AddAttributeProps,
     AttributeApplyProps,
     AttributeControls,
+    AttributeDiscardProps,
     AttributeSelectProps,
 } from '../Editor/Editor.types';
 import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
+import { EditorDialog } from '../Editor/EditorErrorDialog';
 import { CodeMirror } from '../Editor/Editor.styled';
 
 import type { AttributeDraft } from './attributeSource';
@@ -31,7 +33,7 @@ import {
     type AttributeDefinition,
     type AttributeField,
 } from './attributeForm';
-import { LinkControls } from './VisualEditor.styled';
+import { AttributeSurface, LinkControls } from './VisualEditor.styled';
 
 const Draft = styled.div`
     flex: 0 0 100%;
@@ -228,7 +230,43 @@ function AttributeApply({ disabled, onClick }: AttributeApplyProps) {
     );
 }
 
+const DiscardActions = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+
+    button {
+        padding: 6px 10px;
+        color: inherit;
+        background: transparent;
+        border: 1px solid ${({ theme }) => theme.colors?.neutral300 || '#c0c0cf'};
+        border-radius: 4px;
+        cursor: pointer;
+    }
+`;
+
+function ConfirmDiscard({ onCancel, onDiscard }: AttributeDiscardProps) {
+    return (
+        <EditorDialog
+            compact
+            title="Закрыть без сохранения?"
+            message="Изменения атрибутов будут потеряны."
+            onClose={onCancel}
+        >
+            <DiscardActions>
+                <button type="button" onClick={onCancel}>
+                    Продолжить редактирование
+                </button>
+                <button type="button" onClick={onDiscard}>
+                    Закрыть без сохранения
+                </button>
+            </DiscardActions>
+        </EditorDialog>
+    );
+}
+
 export function VisualAttributesEditor({
+    inDialog,
     draft,
     controls,
     language,
@@ -237,6 +275,7 @@ export function VisualAttributesEditor({
     attributeDefinitions,
     componentLabel,
 }: {
+    inDialog?: boolean;
     draft: AttributeDraft;
     controls?: AttributeControls;
     componentLabel?: string;
@@ -247,6 +286,7 @@ export function VisualAttributesEditor({
 }) {
     const [value, setValue] = useState(draft.opening);
     const [error, setError] = useState<string>();
+    const [confirming, setConfirming] = useState(false);
     const [fields, setFields] = useState<AttributeField[]>([]);
     const [chosenFields, setChosenFields] = useState<string[]>([]);
     const [removed, setRemoved] = useState<string[]>([]);
@@ -302,6 +342,8 @@ export function VisualAttributesEditor({
             }
         });
     };
+    const Dialog = controls?.dialog ?? EditorDialog;
+    const Confirm = controls?.confirmDiscard ?? ConfirmDiscard;
     const Apply = controls?.apply ?? AttributeApply;
     const Select = controls?.select ?? AttributeSelect;
     const Add = controls?.add ?? AddAttribute;
@@ -349,6 +391,14 @@ export function VisualAttributesEditor({
         ],
         [draft, language],
     );
+
+    const requestClose = async () => {
+        if (applying || confirming) return;
+        await fieldQueue.current;
+
+        if (hasChanges || valueRef.current !== draft.opening) setConfirming(true);
+        else onClose();
+    };
 
     const apply = async () => {
         if (applying) return;
@@ -531,8 +581,9 @@ export function VisualAttributesEditor({
         setError(undefined);
     };
 
-    return (
-        <LinkControls role="group" aria-label={`Атрибуты компонента ${componentLabel || draft.name}`}>
+    const title = `Атрибуты компонента ${componentLabel || draft.name}`;
+    const body = (
+        <LinkControls role="group" aria-label={title}>
             <Draft>
                 <div aria-label="Поля атрибутов">
                     {displayed.map((field) => {
@@ -750,14 +801,31 @@ export function VisualAttributesEditor({
                 />
             </Draft>
             <Apply disabled={!hasChanges || applying} onClick={apply} />
-            {!controls?.dialog && (
+            {(!inDialog || !controls?.dialog) && (
                 <Tooltip text="Закрыть атрибуты">
-                    <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={onClose}>
+                    <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={requestClose}>
                         <ActionIcon name="close" />
                     </button>
                 </Tooltip>
             )}
             {error && <span role="alert">{error}</span>}
         </LinkControls>
+    );
+    const confirmation = confirming && <Confirm onCancel={() => setConfirming(false)} onDiscard={onClose} />;
+
+    if (inDialog) {
+        return (
+            <Dialog title={title} onClose={requestClose}>
+                <AttributeSurface>{body}</AttributeSurface>
+                {confirmation}
+            </Dialog>
+        );
+    }
+
+    return (
+        <>
+            {body}
+            {confirmation}
+        </>
     );
 }
