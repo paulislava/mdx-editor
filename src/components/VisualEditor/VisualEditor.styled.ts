@@ -17,7 +17,7 @@ export const Surface = styled.div`
     border-top-right-radius: 0;
     margin-block-end: 1rem;
 
-    button:not([role='checkbox']),
+    button:not([role='checkbox'], [role='combobox']),
     input:not([type='checkbox']),
     select {
         font: inherit;
@@ -30,7 +30,7 @@ export const Surface = styled.div`
         padding-inline: 8px;
     }
 
-    button:not([role='checkbox']) {
+    button:not([role='checkbox'], [role='combobox']) {
         display: inline-grid;
         place-items: center;
     }

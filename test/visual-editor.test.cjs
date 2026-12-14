@@ -490,15 +490,8 @@ test('visual component attributes can be opened and only their opening tag is ed
             view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: draft } });
         });
         await act(async () => view.dispatch({ changes: { from: 0, to: draft.length, insert: draft.replace('Старая', 'Новая') } }));
-        const fold = reopened.querySelector('button[aria-label="Свернуть атрибуты"]');
-        assert.ok(fold);
-        const draftRegion = document.getElementById(fold.getAttribute('aria-controls'));
-        await act(async () => fold.click());
-        assert.equal(fold.getAttribute('aria-expanded'), 'false');
-        assert.equal(draftRegion.hidden, true);
+        assert.equal(reopened.querySelector('button[aria-label="Свернуть атрибуты"]'), null);
         assert.deepEqual(changed, []);
-        await act(async () => fold.click());
-        assert.equal(draftRegion.hidden, false);
         assert.match(view.state.doc.toString(), /Новая/);
         await act(async () => reopened.querySelector('[aria-label="Применить атрибуты"]').click());
         assert.equal(document.querySelector('dialog[open]'), null);
@@ -521,9 +514,9 @@ test('a read-only boolean renderer preserves the value and opens the attribute p
         await act(async () => root.render(React.createElement(Editor, {
             name: 'MDX', value: '<DsplS p={"2x"} bold={false} data-check="after" />',
             visualModeEnabled: true, defaultVisualMode: true,
-            renderReadOnlyCheckbox: ({ checked, label }) => React.createElement('button', {
-                role: 'checkbox', disabled: true, 'aria-checked': checked, 'aria-label': label,
-            }),
+            attributeControls: { checkbox: ({ checked, label, disabled }) => React.createElement('button', {
+                role: 'checkbox', disabled, 'aria-checked': checked, 'aria-label': label,
+            }) },
             onChange: ({ target }) => changes.push(target.value),
         })));
         const content = await waitForContent(container);

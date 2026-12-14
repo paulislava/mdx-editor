@@ -37,7 +37,7 @@ type Props = {
     onChange(source: string): void;
     onImportError(message: string): void;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
-    renderReadOnlyCheckbox?: EditorProps['renderReadOnlyCheckbox'];
+    attributeControls?: EditorProps['attributeControls'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
     fragments?: Fragment[];
@@ -472,7 +472,7 @@ function VisualDocument({
     session,
     readOnly,
     renderHeadingSelect,
-    renderReadOnlyCheckbox,
+    attributeControls,
     attributeLanguage,
     components,
     sourceValue,
@@ -486,7 +486,7 @@ function VisualDocument({
     session: Session;
     readOnly: boolean;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
-    renderReadOnlyCheckbox?: EditorProps['renderReadOnlyCheckbox'];
+    attributeControls?: EditorProps['attributeControls'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
     sourceValue: string;
@@ -702,6 +702,7 @@ function VisualDocument({
         }
     };
 
+    const AttributeDialog = attributeControls?.dialog ?? EditorDialog;
     const closeAttributes = () => {
         setAttributeEdit(undefined);
         editor?.commands.focus();
@@ -749,7 +750,7 @@ function VisualDocument({
                 />
             )}
             {attributeEdit && editor && !readOnly && (
-                <EditorDialog
+                <AttributeDialog
                     title={`Атрибуты компонента ${
                         componentDescription(components?.[attributeEdit.draft.name]) || attributeEdit.draft.name
                     }`}
@@ -758,6 +759,7 @@ function VisualDocument({
                     <S.AttributeSurface>
                         <VisualAttributesEditor
                             draft={attributeEdit.draft}
+                            controls={attributeControls}
                             language={attributeLanguage}
                             attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
                             componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
@@ -787,7 +789,7 @@ function VisualDocument({
                             }}
                         />
                     </S.AttributeSurface>
-                </EditorDialog>
+                </AttributeDialog>
             )}
             {error && (
                 <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
@@ -816,8 +818,8 @@ function VisualDocument({
                     openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
                 }}
             />
-            {editor && renderReadOnlyCheckbox && (
-                <AttributeCheckboxes editor={editor} renderCheckbox={renderReadOnlyCheckbox} />
+            {editor && attributeControls?.checkbox && (
+                <AttributeCheckboxes editor={editor} renderCheckbox={attributeControls.checkbox} />
             )}
             {editor && diagnosticTargets.length > 0 && (
                 <S.Diagnostics>
@@ -859,7 +861,7 @@ export function VisualEditor({
     onChange,
     onImportError,
     renderHeadingSelect,
-    renderReadOnlyCheckbox,
+    attributeControls,
     attributeLanguage,
     components,
     fragments,
@@ -910,7 +912,7 @@ export function VisualEditor({
                     session={loaded.session}
                     readOnly={readOnly}
                     renderHeadingSelect={renderHeadingSelect}
-                    renderReadOnlyCheckbox={renderReadOnlyCheckbox}
+                    attributeControls={attributeControls}
                     attributeLanguage={attributeLanguage}
                     components={components}
                     sourceValue={value}

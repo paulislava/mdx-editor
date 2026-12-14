@@ -95,6 +95,35 @@ export type HeadingSelectProps = {
     onChange(value: number): void;
 };
 
+export type AttributeSelectProps = {
+    id: string;
+    label: string;
+    value: string;
+    options: { value: string; label: string }[];
+    disabled?: boolean;
+    onChange(value: string): void;
+};
+
+export type AttributeCheckboxProps = {
+    id?: string;
+    label: string;
+    checked: boolean;
+    disabled?: boolean;
+    onChange?(checked: boolean): void;
+};
+
+export type AttributeDialogProps = {
+    title: string;
+    children: ReactNode;
+    onClose(): void;
+};
+
+export type AttributeControls = {
+    select?(props: AttributeSelectProps): ReactNode;
+    checkbox?(props: AttributeCheckboxProps): ReactNode;
+    dialog?(props: AttributeDialogProps): ReactNode;
+};
+
 export interface EditorProps extends EditorFieldProps {
     onChange(event: EditorOnChangeEvent): void;
     label?: string;
@@ -112,7 +141,7 @@ export interface EditorProps extends EditorFieldProps {
     defaultVisualMode?: boolean;
     onVisualModeChange?: (enabled: boolean) => void;
     visualLabelId?: string;
-    renderReadOnlyCheckbox?: (props: { checked: boolean; label: string }) => ReactNode;
+    attributeControls?: AttributeControls;
     renderHeadingSelect?: (props: HeadingSelectProps) => ReactNode;
     keys?: string[];
 }

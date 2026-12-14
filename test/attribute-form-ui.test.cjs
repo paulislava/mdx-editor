@@ -48,3 +48,36 @@ test('атрибуты без метаданных и spread доступны д
         assert.equal(applied, '<Card custom={next()} title="x" {...other} />');
     } finally { await React.act(async () => root.unmount()); element.remove(); }
 });
+
+
+test('перечисления и добавление атрибута используют контролы приложения', async () => {
+    const source = '<Card variant="one" />';
+    const draft = await createAttributeDraft(source, source);
+    const attributeDefinitions = [
+        { name: 'variant', type: 'string', possibleValues: ['one', 'two'], description: 'Вариант' },
+        { name: 'active', type: 'boolean', description: 'Включено' },
+    ];
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, attributeDefinitions, onApply: async () => {}, onClose() {},
+            controls: {
+                select: ({ label, options, onChange }) => React.createElement('button', {
+                    type: 'button', role: 'combobox', 'aria-label': label,
+                    onClick: () => onChange(options.at(-1).value),
+                }),
+            },
+        })));
+        const add = container.querySelector('[role="combobox"][aria-label="Добавить атрибут"]');
+        assert.ok(container.querySelector('[role="combobox"][aria-label="Вариант"]'));
+        assert.ok(add);
+        assert.equal(container.querySelector('select'), null);
+        await React.act(async () => add.click());
+        assert.ok(container.querySelector('input[type="checkbox"]'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});

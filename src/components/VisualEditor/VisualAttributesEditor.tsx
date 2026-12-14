@@ -5,6 +5,7 @@ import { startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
 import styled from 'styled-components';
 
+import type { AttributeControls, AttributeSelectProps } from '../Editor/Editor.types';
 import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { CodeMirror } from '../Editor/Editor.styled';
@@ -58,14 +59,30 @@ const Draft = styled.div`
         border: 1px solid var(--mdx-border);
         border-radius: 4px;
     }
-
-    &[hidden] {
-        display: none;
-    }
 `;
+
+function AttributeSelect({ id, label, value, options, disabled, onChange }: AttributeSelectProps) {
+    return (
+        <select
+            id={id}
+            aria-label={label}
+            value={value}
+            disabled={disabled}
+            onChange={(event) => onChange(event.currentTarget.value)}
+        >
+            {options.map((option) => (
+                <option key={option.value} value={option.value}>
+                    {option.value === value ? '✓ ' : ''}
+                    {option.label}
+                </option>
+            ))}
+        </select>
+    );
+}
 
 export function VisualAttributesEditor({
     draft,
+    controls,
     language,
     onApply,
     onClose,
@@ -73,6 +90,7 @@ export function VisualAttributesEditor({
     componentLabel,
 }: {
     draft: AttributeDraft;
+    controls?: AttributeControls;
     componentLabel?: string;
     attributeDefinitions?: readonly AttributeDefinition[];
     language?: Extension;
@@ -123,10 +141,9 @@ export function VisualAttributesEditor({
             }
         });
     };
-    const [expanded, setExpanded] = useState(true);
+    const Select = controls?.select ?? AttributeSelect;
     const [applying, setApplying] = useState(false);
     const draftId = useId();
-    const foldLabel = expanded ? 'Свернуть атрибуты' : 'Развернуть атрибуты';
     const displayed = fields.filter((field) => field.present || chosenFields.includes(field.name));
     const available = fields.filter((field) => !field.present && !chosenFields.includes(field.name));
     const extensions = useMemo(
@@ -174,19 +191,7 @@ export function VisualAttributesEditor({
 
     return (
         <LinkControls role="group" aria-label={`Атрибуты компонента ${componentLabel || draft.name}`}>
-            <ActionTooltip text={foldLabel}>
-                <button
-                    type="button"
-                    aria-label={foldLabel}
-                    aria-expanded={expanded}
-                    aria-controls={draftId}
-                    onClick={() => setExpanded((current) => !current)}
-                >
-                    <ActionIcon name={expanded ? 'collapse' : 'expand'} />
-                </button>
-            </ActionTooltip>
-            {!expanded && <span>Атрибуты {componentLabel || draft.name}</span>}
-            <Draft id={draftId} hidden={!expanded}>
+            <Draft>
                 {(displayed.length > 0 || available.length > 0) && (
                     <div aria-label="Поля атрибутов">
                         {displayed.map((field) => {
@@ -206,45 +211,47 @@ export function VisualAttributesEditor({
                             let control: React.ReactNode;
 
                             if (isBoolean) {
-                                control = (
+                                const checkbox = {
+                                    id: `${draftId}-${field.name}`,
+                                    label,
+                                    checked: field.value === true,
+                                    disabled,
+                                    onChange: (checked: boolean) => setField(field.name, checked),
+                                };
+                                control = controls?.checkbox ? (
+                                    controls.checkbox(checkbox)
+                                ) : (
                                     <input
-                                        id={`${draftId}-${field.name}`}
+                                        id={checkbox.id}
                                         type="checkbox"
-                                        checked={field.value === true}
-                                        disabled={disabled}
-                                        onChange={(event) => setField(field.name, event.currentTarget.checked)}
+                                        checked={checkbox.checked}
+                                        disabled={checkbox.disabled}
+                                        onChange={(event) => checkbox.onChange(event.currentTarget.checked)}
                                     />
                                 );
                             } else if (options.length) {
                                 const selected = field.value === undefined ? '' : JSON.stringify(field.value);
+                                const choices = options.map((option) => ({
+                                    value: JSON.stringify(option),
+                                    label:
+                                        field.valueDescriptions
+                                            ?.find((entry) => entry.value === option)
+                                            ?.description?.trim() || String(option),
+                                }));
+
+                                if (selected && !choices.some((option) => option.value === selected)) {
+                                    choices.unshift({ value: selected, label: String(field.value) });
+                                }
+
                                 control = (
-                                    <select
+                                    <Select
                                         id={`${draftId}-${field.name}`}
+                                        label={label}
                                         value={selected}
                                         disabled={disabled}
-                                        onChange={(event) => {
-                                            setField(
-                                                field.name,
-                                                event.currentTarget.value
-                                                    ? JSON.parse(event.currentTarget.value)
-                                                    : undefined,
-                                            );
-                                        }}
-                                    >
-                                        <option value="">{selected === '' ? '✓ ' : ''}Не выбрано</option>
-                                        {field.value !== undefined &&
-                                            !options.some((option) => JSON.stringify(option) === selected) && (
-                                                <option value={selected}>✓ {String(field.value)}</option>
-                                            )}
-                                        {options.map((option) => (
-                                            <option key={JSON.stringify(option)} value={JSON.stringify(option)}>
-                                                {JSON.stringify(option) === selected ? '✓ ' : ''}
-                                                {field.valueDescriptions
-                                                    ?.find((entry) => entry.value === option)
-                                                    ?.description?.trim() || String(option)}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        options={[{ value: '', label: 'Не выбрано' }, ...choices]}
+                                        onChange={(next) => setField(field.name, next ? JSON.parse(next) : undefined)}
+                                    />
                                 );
                             } else if (types.includes('string') || types.includes('number')) {
                                 const numeric = types.includes('number') && !types.includes('string');
@@ -270,9 +277,10 @@ export function VisualAttributesEditor({
                             return (
                                 <div key={field.name}>
                                     {control && (
-                                        <label htmlFor={`${draftId}-${field.name}`}>
-                                            {label} {control}
-                                        </label>
+                                        <div>
+                                            <label htmlFor={`${draftId}-${field.name}`}>{label}</label>
+                                            {control}
+                                        </div>
                                     )}
                                     {field.present && (
                                         <label htmlFor={`${draftId}-raw-${field.name}`}>
@@ -304,23 +312,22 @@ export function VisualAttributesEditor({
                             );
                         })}
                         {available.length > 0 && (
-                            <select
-                                aria-label="Добавить атрибут"
+                            <Select
+                                id={`${draftId}-add`}
+                                label="Добавить атрибут"
                                 value=""
                                 disabled={applying}
-                                onChange={(event) => {
-                                    const name = event.currentTarget.value;
-
+                                options={[
+                                    { value: '', label: 'Добавить атрибут' },
+                                    ...available.map((field) => ({
+                                        value: field.name,
+                                        label: field.description?.trim() || field.name,
+                                    })),
+                                ]}
+                                onChange={(name) => {
                                     if (name) setChosenFields((current) => [...current, name]);
                                 }}
-                            >
-                                <option value="">✓ Добавить атрибут</option>
-                                {available.map((field) => (
-                                    <option key={field.name} value={field.name}>
-                                        {field.description?.trim() || field.name}
-                                    </option>
-                                ))}
-                            </select>
+                            />
                         )}
                     </div>
                 )}
@@ -341,11 +348,13 @@ export function VisualAttributesEditor({
                     <ActionIcon name="check" />
                 </button>
             </ActionTooltip>
-            <ActionTooltip text="Закрыть атрибуты">
-                <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={onClose}>
-                    <ActionIcon name="close" />
-                </button>
-            </ActionTooltip>
+            {!controls?.dialog && (
+                <ActionTooltip text="Закрыть атрибуты">
+                    <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={onClose}>
+                        <ActionIcon name="close" />
+                    </button>
+                </ActionTooltip>
+            )}
             {error && <span role="alert">{error}</span>}
         </LinkControls>
     );

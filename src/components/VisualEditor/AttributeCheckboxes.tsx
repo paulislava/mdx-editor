@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/react';
 
-import type { EditorProps } from '../Editor/Editor.types';
+import type { AttributeControls } from '../Editor/Editor.types';
 
 const selector = '[data-mdx-boolean]';
 
@@ -11,7 +11,7 @@ export function AttributeCheckboxes({
     renderCheckbox,
 }: {
     editor: Editor;
-    renderCheckbox: NonNullable<EditorProps['renderReadOnlyCheckbox']>;
+    renderCheckbox: NonNullable<AttributeControls['checkbox']>;
 }) {
     const [targets, setTargets] = useState<HTMLElement[]>([]);
 
@@ -56,6 +56,7 @@ export function AttributeCheckboxes({
         createPortal(
             renderCheckbox({
                 checked: target.dataset.mdxBoolean === 'true',
+                disabled: true,
                 label: target.dataset.mdxBooleanLabel ?? '',
             }),
             target,
