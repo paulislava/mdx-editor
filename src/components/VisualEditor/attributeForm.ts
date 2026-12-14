@@ -126,12 +126,43 @@ export function applyRawAttributeFields(
     return result;
 }
 
+export function isAttributeName(name: string): boolean {
+    return /^[A-Za-z_$][\w$:.-]*$/.test(name);
+}
+
+function appendAttribute(opening: string, attribute: string): string {
+    const end = /\s*\/?\s*>$/.exec(opening)?.index;
+
+    if (end == null) throw new Error('Некорректный открывающий тег');
+
+    return `${opening.slice(0, end)} ${attribute}${opening.slice(end)}`;
+}
+
+export async function insertRawAttributes(opening: string, entries: { name: string; raw: string }[]): Promise<string> {
+    if (!entries.length) return opening;
+
+    const attributes = await Promise.all(
+        entries.map(async ({ name, raw }) => {
+            if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
+
+            const replacement = `${name}=${raw.trim()}`;
+            const [attribute, extra] = await parseOpening(`<Component ${replacement} />`);
+
+            if (extra || attribute?.name !== name) throw new Error(`Укажите одно JSX-значение для ${name}`);
+
+            return replacement;
+        }),
+    );
+
+    return appendAttribute(opening, attributes.join(' '));
+}
+
 export async function setAttributeField(
     opening: string,
     name: string,
     value: string | number | boolean | undefined,
 ): Promise<string> {
-    if (!/^[A-Za-z_$][\w$:.-]*$/.test(name) || (typeof value === 'number' && !Number.isFinite(value))) {
+    if (!isAttributeName(name) || (typeof value === 'number' && !Number.isFinite(value))) {
         throw new Error('Недопустимое значение атрибута');
     }
     const attrs = await parseOpening(opening);
@@ -154,9 +185,6 @@ export async function setAttributeField(
     }
 
     if (value === undefined) return opening;
-    const end = /\s*\/?\s*>$/.exec(opening)?.index;
 
-    if (end == null) throw new Error('Некорректный открывающий тег');
-
-    return `${opening.slice(0, end)} ${replacement}${opening.slice(end)}`;
+    return appendAttribute(opening, replacement);
 }

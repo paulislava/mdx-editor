@@ -64,6 +64,10 @@ test('перечисления и добавление атрибута испо
         await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
             draft, attributeDefinitions, onApply: async () => {}, onClose() {},
             controls: {
+                add: ({ label, options, onChange }) => React.createElement('button', {
+                    type: 'button', role: 'combobox', 'aria-label': label,
+                    onClick: () => onChange(options.at(-1).value),
+                }),
                 select: ({ label, options, onChange }) => React.createElement('button', {
                     type: 'button', role: 'combobox', 'aria-label': label,
                     onClick: () => onChange(options.at(-1).value),
@@ -76,6 +80,43 @@ test('перечисления и добавление атрибута испо
         assert.equal(container.querySelector('select'), null);
         await React.act(async () => add.click());
         assert.ok(container.querySelector('input[type="checkbox"]'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('можно удалить атрибут, переключить поле в JSX и добавить атрибут с собственным именем', async () => {
+    const source = '<Card active={false} old={config.previous} />';
+    const draft = await createAttributeDraft(source, source);
+    const attributeDefinitions = [{ name: 'active', type: 'boolean' }];
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, attributeDefinitions, onApply: async (_source, opening) => { applied = opening; }, onClose() {},
+            controls: {
+                add: ({ label, onChange }) => React.createElement('button', {
+                    type: 'button', role: 'combobox', 'aria-label': label,
+                    onClick: () => onChange('data-custom'),
+                }),
+            },
+        })));
+        assert.ok(!container.querySelector('[aria-label="Исходный текст: active"]'));
+        await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: active"]').click());
+        assert.equal(container.querySelector('[aria-label="Исходный текст: active"]').value, 'active={false}');
+        await React.act(async () => container.querySelector('[aria-label="Удалить: old"]').click());
+        await React.act(async () => container.querySelector('[role="combobox"][aria-label="Добавить атрибут"]').click());
+        const value = container.querySelector('[aria-label="JSX-значение: data-custom"]');
+        assert.ok(value);
+        await React.act(async () => {
+            Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(value, '{config.value}');
+            value.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        });
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.match(applied, /^<Card active=\{false\}\s+data-custom=\{config.value\}\s*\/>$/);
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

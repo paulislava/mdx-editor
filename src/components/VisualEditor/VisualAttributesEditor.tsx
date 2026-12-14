@@ -5,7 +5,7 @@ import { startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
 import styled from 'styled-components';
 
-import type { AttributeControls, AttributeSelectProps } from '../Editor/Editor.types';
+import type { AddAttributeProps, AttributeControls, AttributeSelectProps } from '../Editor/Editor.types';
 import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { CodeMirror } from '../Editor/Editor.styled';
@@ -13,6 +13,8 @@ import { CodeMirror } from '../Editor/Editor.styled';
 import type { AttributeDraft } from './attributeSource';
 import {
     applyRawAttributeFields,
+    insertRawAttributes,
+    isAttributeName,
     readAttributeFields,
     setAttributeField,
     type AttributeDefinition,
@@ -35,9 +37,16 @@ const Draft = styled.div`
         margin-block-end: 12px;
     }
 
-    > [aria-label='Поля атрибутов'] > div {
+    .mdx-attribute-row {
         display: grid;
-        gap: 6px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 8px;
+    }
+
+    .mdx-attribute-actions {
+        display: flex;
+        gap: 4px;
     }
 
     label {
@@ -80,6 +89,39 @@ function AttributeSelect({ id, label, value, options, disabled, onChange }: Attr
     );
 }
 
+function AddAttribute({ id, label, options, disabled, onChange }: AddAttributeProps) {
+    const [query, setQuery] = useState('');
+
+    return (
+        <div>
+            <input
+                id={id}
+                aria-label={label}
+                placeholder={label}
+                list={`${id}-options`}
+                value={query}
+                disabled={disabled}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+            <datalist id={`${id}-options`}>
+                {options.map((option) => (
+                    <option key={option.value} value={option.value} label={option.label} />
+                ))}
+            </datalist>
+            <button
+                type="button"
+                disabled={disabled || !query.trim()}
+                onClick={() => {
+                    onChange(options.find((option) => option.label === query)?.value ?? query);
+                    setQuery('');
+                }}
+            >
+                Добавить
+            </button>
+        </div>
+    );
+}
+
 export function VisualAttributesEditor({
     draft,
     controls,
@@ -101,6 +143,8 @@ export function VisualAttributesEditor({
     const [error, setError] = useState<string>();
     const [fields, setFields] = useState<AttributeField[]>([]);
     const [chosenFields, setChosenFields] = useState<string[]>([]);
+    const [removed, setRemoved] = useState<string[]>([]);
+    const [rawMode, setRawMode] = useState<string[]>([]);
     const [rawEdits, setRawEdits] = useState<Record<string, string>>({});
     const valueRef = useRef(value);
     const fieldQueue = useRef<Promise<void>>(Promise.resolve());
@@ -142,10 +186,18 @@ export function VisualAttributesEditor({
         });
     };
     const Select = controls?.select ?? AttributeSelect;
+    const Add = controls?.add ?? AddAttribute;
     const [applying, setApplying] = useState(false);
     const draftId = useId();
-    const displayed = fields.filter((field) => field.present || chosenFields.includes(field.name));
-    const available = fields.filter((field) => !field.present && !chosenFields.includes(field.name));
+    const displayed = [
+        ...fields.filter((field) => field.present || chosenFields.includes(field.name)),
+        ...chosenFields
+            .filter((name) => !fields.some((field) => field.name === name))
+            .map((name): AttributeField => ({ name, value: undefined, present: false, complex: true })),
+    ].filter((field) => !removed.includes(field.name));
+    const available = fields.filter(
+        (field) => (!field.present || removed.includes(field.name)) && !chosenFields.includes(field.name),
+    );
     const extensions = useMemo(
         () => [
             ...(language ? [language] : []),
@@ -168,10 +220,23 @@ export function VisualAttributesEditor({
 
         try {
             const currentFields = await readAttributeFields(current, attributeDefinitions ?? []);
-            current = applyRawAttributeFields(current, currentFields, rawEdits);
-        } catch {
-            // The syntax checker below reports malformed source.
+            const deletions = Object.fromEntries(removed.map((name) => [name, '']));
+            current = applyRawAttributeFields(current, currentFields, { ...rawEdits, ...deletions });
+
+            const additions = chosenFields.flatMap((name) => {
+                const raw = Object.prototype.hasOwnProperty.call(rawEdits, name) ? rawEdits[name].trim() : '';
+
+                return raw && !currentFields.some((field) => field.name === name && field.present)
+                    ? [{ name, raw }]
+                    : [];
+            });
+            current = await insertRawAttributes(current, additions);
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
+
+            return;
         }
+
         const [diagnostic] = draft.diagnostics(current);
 
         if (diagnostic) {
@@ -189,148 +254,229 @@ export function VisualAttributesEditor({
         }
     };
 
+    const addAttribute = (input: string) => {
+        const name = input.trim();
+
+        if (!isAttributeName(name)) {
+            setError('Введите допустимое имя атрибута');
+
+            return;
+        }
+
+        if (displayed.some((field) => field.name === name)) {
+            setError(`Атрибут ${name} уже есть`);
+
+            return;
+        }
+        setChosenFields((current) => [...current.filter((field) => field !== name), name]);
+        setRemoved((current) => current.filter((field) => field !== name));
+        setError(undefined);
+    };
+
+    const remove = (field: AttributeField) => {
+        setChosenFields((current) => current.filter((name) => name !== field.name));
+        setRawMode((current) => current.filter((name) => name !== field.name));
+        setRawEdits((edits) => {
+            const next = { ...edits };
+            delete next[field.name];
+
+            return next;
+        });
+
+        if (field.present) setRemoved((current) => [...current, field.name]);
+        setError(undefined);
+    };
+
+    const toggleRaw = async (field: AttributeField) => {
+        const { name } = field;
+
+        if (!rawMode.includes(name)) {
+            setRawMode((current) => [...current, name]);
+
+            return;
+        }
+
+        if (Object.prototype.hasOwnProperty.call(rawEdits, name)) {
+            const opening = valueRef.current;
+
+            try {
+                const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);
+                const updated = field.present
+                    ? applyRawAttributeFields(opening, currentFields, { [name]: rawEdits[name] })
+                    : await insertRawAttributes(opening, [{ name, raw: rawEdits[name] }]);
+                const [diagnostic] = draft.diagnostics(updated);
+
+                if (diagnostic) throw new Error(diagnostic.message);
+
+                if (opening !== valueRef.current) return;
+                setValue(updated);
+                setRawEdits((edits) => {
+                    const next = { ...edits };
+                    delete next[name];
+
+                    return next;
+                });
+            } catch (failure) {
+                setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибут');
+
+                return;
+            }
+        }
+        setRawMode((current) => current.filter((fieldName) => fieldName !== name));
+        setError(undefined);
+    };
+
     return (
         <LinkControls role="group" aria-label={`Атрибуты компонента ${componentLabel || draft.name}`}>
             <Draft>
-                {(displayed.length > 0 || available.length > 0) && (
-                    <div aria-label="Поля атрибутов">
-                        {displayed.map((field) => {
-                            const label = field.description?.trim() || field.name;
-                            const types = [field.type, ...(field.possibleTypes ?? [])];
-                            const isBoolean =
-                                types.includes('boolean') &&
-                                (!field.possibleValues?.length ||
-                                    field.possibleValues.every(
-                                        (item) => typeof item === 'boolean' || item === 'true' || item === 'false',
-                                    ));
-                            const options =
-                                field.possibleValues?.filter((item) =>
-                                    ['string', 'number', 'boolean'].includes(typeof item),
-                                ) ?? [];
-                            const disabled = applying || field.complex;
-                            let control: React.ReactNode;
+                <div aria-label="Поля атрибутов">
+                    {displayed.map((field) => {
+                        const label = field.description?.trim() || field.name;
+                        const types = [field.type, ...(field.possibleTypes ?? [])];
+                        const isBoolean =
+                            types.includes('boolean') &&
+                            (!field.possibleValues?.length ||
+                                field.possibleValues.every(
+                                    (item) => typeof item === 'boolean' || item === 'true' || item === 'false',
+                                ));
+                        const options =
+                            field.possibleValues?.filter((item) =>
+                                ['string', 'number', 'boolean'].includes(typeof item),
+                            ) ?? [];
+                        const disabled = applying || field.complex;
+                        let control: React.ReactNode;
 
-                            if (isBoolean) {
-                                const checkbox = {
-                                    id: `${draftId}-${field.name}`,
-                                    label,
-                                    checked: field.value === true,
-                                    disabled,
-                                    onChange: (checked: boolean) => setField(field.name, checked),
-                                };
-                                control = controls?.checkbox ? (
-                                    controls.checkbox(checkbox)
-                                ) : (
-                                    <input
-                                        id={checkbox.id}
-                                        type="checkbox"
-                                        checked={checkbox.checked}
-                                        disabled={checkbox.disabled}
-                                        onChange={(event) => checkbox.onChange(event.currentTarget.checked)}
-                                    />
-                                );
-                            } else if (options.length) {
-                                const selected = field.value === undefined ? '' : JSON.stringify(field.value);
-                                const choices = options.map((option) => ({
-                                    value: JSON.stringify(option),
-                                    label:
-                                        field.valueDescriptions
-                                            ?.find((entry) => entry.value === option)
-                                            ?.description?.trim() || String(option),
-                                }));
+                        if (isBoolean) {
+                            const checkbox = {
+                                id: `${draftId}-${field.name}`,
+                                label,
+                                checked: field.value === true,
+                                disabled,
+                                onChange: (checked: boolean) => setField(field.name, checked),
+                            };
+                            control = controls?.checkbox ? (
+                                controls.checkbox(checkbox)
+                            ) : (
+                                <input
+                                    id={checkbox.id}
+                                    type="checkbox"
+                                    checked={checkbox.checked}
+                                    disabled={checkbox.disabled}
+                                    onChange={(event) => checkbox.onChange(event.currentTarget.checked)}
+                                />
+                            );
+                        } else if (options.length) {
+                            const selected = field.value === undefined ? '' : JSON.stringify(field.value);
+                            const choices = options.map((option) => ({
+                                value: JSON.stringify(option),
+                                label:
+                                    field.valueDescriptions
+                                        ?.find((entry) => entry.value === option)
+                                        ?.description?.trim() || String(option),
+                            }));
 
-                                if (selected && !choices.some((option) => option.value === selected)) {
-                                    choices.unshift({ value: selected, label: String(field.value) });
-                                }
-
-                                control = (
-                                    <Select
-                                        id={`${draftId}-${field.name}`}
-                                        label={label}
-                                        value={selected}
-                                        disabled={disabled}
-                                        options={[{ value: '', label: 'Не выбрано' }, ...choices]}
-                                        onChange={(next) => setField(field.name, next ? JSON.parse(next) : undefined)}
-                                    />
-                                );
-                            } else if (types.includes('string') || types.includes('number')) {
-                                const numeric = types.includes('number') && !types.includes('string');
-                                control = (
-                                    <input
-                                        id={`${draftId}-${field.name}`}
-                                        type={numeric ? 'number' : 'text'}
-                                        value={field.value === undefined ? '' : String(field.value)}
-                                        disabled={disabled}
-                                        onChange={(event) => {
-                                            const text = event.currentTarget.value;
-
-                                            if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
-                                            setField(
-                                                field.name,
-                                                numeric ? (text === '' ? undefined : Number(text)) : text,
-                                            );
-                                        }}
-                                    />
-                                );
+                            if (selected && !choices.some((option) => option.value === selected)) {
+                                choices.unshift({ value: selected, label: String(field.value) });
                             }
 
-                            return (
-                                <div key={field.name}>
-                                    {control && (
-                                        <div>
-                                            <label htmlFor={`${draftId}-${field.name}`}>{label}</label>
-                                            {control}
-                                        </div>
-                                    )}
-                                    {field.present && (
-                                        <label htmlFor={`${draftId}-raw-${field.name}`}>
-                                            {control ? `Исходный текст: ${label}` : label}
-                                            <textarea
-                                                id={`${draftId}-raw-${field.name}`}
-                                                aria-label={`Исходный текст: ${label}`}
-                                                value={rawEdits[field.name] ?? field.raw ?? ''}
+                            control = (
+                                <Select
+                                    id={`${draftId}-${field.name}`}
+                                    label={label}
+                                    value={selected}
+                                    disabled={disabled}
+                                    options={[{ value: '', label: 'Не выбрано' }, ...choices]}
+                                    onChange={(next) => setField(field.name, next ? JSON.parse(next) : undefined)}
+                                />
+                            );
+                        } else if (types.includes('string') || types.includes('number')) {
+                            const numeric = types.includes('number') && !types.includes('string');
+                            control = (
+                                <input
+                                    id={`${draftId}-${field.name}`}
+                                    type={numeric ? 'number' : 'text'}
+                                    value={field.value === undefined ? '' : String(field.value)}
+                                    disabled={disabled}
+                                    onChange={(event) => {
+                                        const text = event.currentTarget.value;
+
+                                        if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
+                                        setField(field.name, numeric ? (text === '' ? undefined : Number(text)) : text);
+                                    }}
+                                />
+                            );
+                        }
+
+                        const showRaw = !control || field.complex || rawMode.includes(field.name);
+                        const rawLabel = field.present ? `Исходный текст: ${label}` : `JSX-значение: ${label}`;
+                        const toggleLabel = showRaw ? `Показать поле: ${label}` : `Редактировать JSX: ${label}`;
+
+                        return (
+                            <div key={field.name} className="mdx-attribute-row">
+                                {showRaw ? (
+                                    <label htmlFor={`${draftId}-raw-${field.name}`}>
+                                        {label}
+                                        <textarea
+                                            id={`${draftId}-raw-${field.name}`}
+                                            aria-label={rawLabel}
+                                            value={
+                                                Object.prototype.hasOwnProperty.call(rawEdits, field.name)
+                                                    ? rawEdits[field.name]
+                                                    : field.raw ?? ''
+                                            }
+                                            placeholder={field.present ? undefined : '"текст" или {выражение}'}
+                                            disabled={applying}
+                                            onChange={(event) => {
+                                                const next = event.currentTarget.value;
+                                                setRawEdits((edits) => ({ ...edits, [field.name]: next }));
+                                            }}
+                                        />
+                                    </label>
+                                ) : (
+                                    <div>
+                                        <label htmlFor={`${draftId}-${field.name}`}>{label}</label>
+                                        {control}
+                                    </div>
+                                )}
+                                <div className="mdx-attribute-actions">
+                                    {control && !field.complex && (
+                                        <ActionTooltip text={toggleLabel}>
+                                            <button
+                                                type="button"
+                                                aria-label={toggleLabel}
+                                                aria-pressed={showRaw}
                                                 disabled={applying}
-                                                onChange={(event) => {
-                                                    const next = event.currentTarget.value;
-                                                    setRawEdits((edits) => ({ ...edits, [field.name]: next }));
-                                                }}
-                                            />
-                                        </label>
+                                                onClick={() => toggleRaw(field)}
+                                            >
+                                                <ActionIcon name={showRaw ? 'attributes' : 'code'} />
+                                            </button>
+                                        </ActionTooltip>
                                     )}
-                                    {!field.present && field.value === undefined ? (
-                                        <span>Не задано</span>
-                                    ) : !field.complex && !field.name.startsWith('...#') ? (
+                                    <ActionTooltip text={`Удалить: ${label}`}>
                                         <button
                                             type="button"
+                                            aria-label={`Удалить: ${label}`}
                                             disabled={applying}
-                                            onClick={() => setField(field.name, undefined)}
+                                            onClick={() => remove(field)}
                                         >
-                                            Очистить
+                                            <ActionIcon name="remove" />
                                         </button>
-                                    ) : null}
+                                    </ActionTooltip>
                                 </div>
-                            );
-                        })}
-                        {available.length > 0 && (
-                            <Select
-                                id={`${draftId}-add`}
-                                label="Добавить атрибут"
-                                value=""
-                                disabled={applying}
-                                options={[
-                                    { value: '', label: 'Добавить атрибут' },
-                                    ...available.map((field) => ({
-                                        value: field.name,
-                                        label: field.description?.trim() || field.name,
-                                    })),
-                                ]}
-                                onChange={(name) => {
-                                    if (name) setChosenFields((current) => [...current, name]);
-                                }}
-                            />
-                        )}
-                    </div>
-                )}
+                            </div>
+                        );
+                    })}
+                    <Add
+                        id={`${draftId}-add`}
+                        label="Добавить атрибут"
+                        disabled={applying}
+                        options={available.map((field) => ({
+                            value: field.name,
+                            label: field.description?.trim() || field.name,
+                        }))}
+                        onChange={addAttribute}
+                    />
+                </div>
                 <CodeMirror
                     aria-label="Открывающий тег компонента"
                     value={value}

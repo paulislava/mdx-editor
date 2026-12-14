@@ -118,7 +118,10 @@ export type AttributeDialogProps = {
     onClose(): void;
 };
 
+export type AddAttributeProps = Omit<AttributeSelectProps, 'value'>;
+
 export type AttributeControls = {
+    add?(props: AddAttributeProps): ReactNode;
     select?(props: AttributeSelectProps): ReactNode;
     checkbox?(props: AttributeCheckboxProps): ReactNode;
     dialog?(props: AttributeDialogProps): ReactNode;
