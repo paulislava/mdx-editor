@@ -7,7 +7,12 @@ import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { json, jsonParseLinter } from '@codemirror/lang-json';
 import styled from 'styled-components';
 
-import type { AddAttributeProps, AttributeControls, AttributeSelectProps } from '../Editor/Editor.types';
+import type {
+    AddAttributeProps,
+    AttributeApplyProps,
+    AttributeControls,
+    AttributeSelectProps,
+} from '../Editor/Editor.types';
 import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { CodeMirror } from '../Editor/Editor.styled';
@@ -16,9 +21,12 @@ import type { AttributeDraft } from './attributeSource';
 import {
     applyRawAttributeFields,
     formatAttributeJson,
+    formatRawAttribute,
     insertRawAttributes,
     isAttributeName,
+    rawAttributeValue,
     readAttributeFields,
+    renameAttribute,
     setAttributeField,
     type AttributeDefinition,
     type AttributeField,
@@ -30,9 +38,7 @@ const Draft = styled.div`
     order: -1;
     max-height: min(60vh, 520px);
     overflow: auto;
-    border: 1px solid var(--mdx-border);
-    border-radius: 4px;
-    padding: 12px;
+    padding: 0 2px 4px;
 
     > [aria-label='Поля атрибутов'] {
         display: grid;
@@ -45,6 +51,18 @@ const Draft = styled.div`
         grid-template-columns: minmax(0, 1fr) auto;
         align-items: end;
         gap: 8px;
+    }
+
+    && .mdx-attribute-name {
+        width: min(100%, 280px);
+        min-height: 24px;
+        padding-inline: 2px;
+        border-color: transparent;
+        background: transparent;
+    }
+
+    && .mdx-attribute-name:focus-visible {
+        border-color: var(--mdx-accent);
     }
 
     .mdx-attribute-actions {
@@ -194,6 +212,22 @@ function jsonKind(field: AttributeField): 'array' | 'object' | 'either' | undefi
     return undefined;
 }
 
+const ApplyButton = styled.button`
+    &&:enabled {
+        color: #fff;
+        background: var(--mdx-accent);
+        border-color: var(--mdx-accent);
+    }
+`;
+
+function AttributeApply({ disabled, onClick }: AttributeApplyProps) {
+    return (
+        <ApplyButton type="button" aria-label="Применить атрибуты" disabled={disabled} onClick={onClick}>
+            Применить
+        </ApplyButton>
+    );
+}
+
 export function VisualAttributesEditor({
     draft,
     controls,
@@ -216,6 +250,8 @@ export function VisualAttributesEditor({
     const [fields, setFields] = useState<AttributeField[]>([]);
     const [chosenFields, setChosenFields] = useState<string[]>([]);
     const [removed, setRemoved] = useState<string[]>([]);
+    const [renames, setRenames] = useState(() => new Map<string, string>());
+    const [editingName, setEditingName] = useState<string>();
     const [rawMode, setRawMode] = useState<string[]>([]);
     const [jsonEdits, setJsonEdits] = useState<Record<string, string>>({});
     const [rawEdits, setRawEdits] = useState<Record<string, string>>({});
@@ -266,6 +302,7 @@ export function VisualAttributesEditor({
             }
         });
     };
+    const Apply = controls?.apply ?? AttributeApply;
     const Select = controls?.select ?? AttributeSelect;
     const Add = controls?.add ?? AddAttribute;
     const Tooltip = controls?.tooltip ?? ActionTooltip;
@@ -280,6 +317,23 @@ export function VisualAttributesEditor({
     const available = fields.filter(
         (field) => (!field.present || removed.includes(field.name)) && !chosenFields.includes(field.name),
     );
+    const hasChanges =
+        value !== draft.opening ||
+        removed.length > 0 ||
+        chosenFields.some((name) => !fields.some((field) => field.name === name && field.present)) ||
+        displayed.some((field) => {
+            const name = renames.get(field.name);
+            const raw = Object.prototype.hasOwnProperty.call(rawEdits, field.name) ? rawEdits[field.name] : undefined;
+            const jsonValue = Object.prototype.hasOwnProperty.call(jsonEdits, field.name)
+                ? jsonEdits[field.name]
+                : undefined;
+
+            return (
+                (name !== undefined && name.trim() !== field.name) ||
+                (raw !== undefined && raw !== rawAttributeValue(field)) ||
+                (jsonValue !== undefined && jsonValue !== JSON.stringify(field.json, null, 2))
+            );
+        });
     const extensions = useMemo(
         () => [
             ...(language ? [language] : []),
@@ -297,12 +351,12 @@ export function VisualAttributesEditor({
     );
 
     const apply = async () => {
+        if (applying) return;
         await fieldQueue.current;
         let { current } = valueRef;
 
         try {
             const currentFields = await readAttributeFields(current, attributeDefinitions ?? []);
-            const deletions = Object.fromEntries(removed.map((name) => [name, '']));
             const jsonValues = new Map(
                 displayed.flatMap((field) =>
                     Object.prototype.hasOwnProperty.call(jsonEdits, field.name)
@@ -315,15 +369,41 @@ export function VisualAttributesEditor({
                         : [],
                 ),
             );
-            const jsonChanges = Object.fromEntries(Array.from(jsonValues, ([name, raw]) => [name, `${name}=${raw}`]));
-            current = applyRawAttributeFields(current, currentFields, { ...jsonChanges, ...rawEdits, ...deletions });
+            const nameOf = (name: string) => (renames.get(name) ?? name).trim();
+            const replacements = await Promise.all(
+                currentFields
+                    .filter((field) => field.present)
+                    .map(async (field) => {
+                        const { name } = field;
+
+                        if (removed.includes(name)) return [name, ''] as const;
+                        const newName = nameOf(name);
+                        const raw = Object.prototype.hasOwnProperty.call(rawEdits, name) ? rawEdits[name] : undefined;
+                        const jsonValue = jsonValues.get(name);
+
+                        if (jsonValue || raw !== undefined) {
+                            const edit = jsonValue ?? raw ?? '';
+                            const replacement = isAttributeName(name) ? await formatRawAttribute(newName, edit) : edit;
+
+                            return [name, replacement] as const;
+                        }
+
+                        if (newName !== name) return [name, renameAttribute(field, newName)] as const;
+
+                        return undefined;
+                    }),
+            );
+            const edits = Object.fromEntries(replacements.filter((entry) => entry !== undefined));
+            current = applyRawAttributeFields(current, currentFields, edits);
 
             const additions = chosenFields.flatMap((name) => {
                 const raw = Object.prototype.hasOwnProperty.call(rawEdits, name)
                     ? rawEdits[name]
                     : jsonValues.get(name) ?? '';
 
-                return currentFields.some((field) => field.name === name && field.present) ? [] : [{ name, raw }];
+                return currentFields.some((field) => field.name === name && field.present)
+                    ? []
+                    : [{ name: nameOf(name), raw }];
             });
             current = await insertRawAttributes(current, additions);
         } catch (failure) {
@@ -371,6 +451,12 @@ export function VisualAttributesEditor({
     const remove = (field: AttributeField) => {
         setChosenFields((current) => current.filter((name) => name !== field.name));
         setRawMode((current) => current.filter((name) => name !== field.name));
+        setRenames((current) => {
+            const next = new Map(current);
+            next.delete(field.name);
+
+            return next;
+        });
         setJsonEdits((edits) => {
             const next = { ...edits };
             delete next[field.name];
@@ -395,7 +481,7 @@ export function VisualAttributesEditor({
             if (Object.prototype.hasOwnProperty.call(jsonEdits, name)) {
                 try {
                     const raw = formatAttributeJson(jsonEdits[name], jsonKind(field) ?? 'either');
-                    setRawEdits((edits) => ({ ...edits, [name]: field.present ? `${name}=${raw}` : raw }));
+                    setRawEdits((edits) => ({ ...edits, [name]: raw }));
                     setJsonEdits((edits) => {
                         const next = { ...edits };
                         delete next[name];
@@ -419,7 +505,9 @@ export function VisualAttributesEditor({
             try {
                 const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);
                 const updated = field.present
-                    ? applyRawAttributeFields(opening, currentFields, { [name]: rawEdits[name] })
+                    ? applyRawAttributeFields(opening, currentFields, {
+                          [name]: await formatRawAttribute(name, rawEdits[name]),
+                      })
                     : await insertRawAttributes(opening, [{ name, raw: rawEdits[name] }]);
                 const [diagnostic] = draft.diagnostics(updated);
 
@@ -552,30 +640,46 @@ export function VisualAttributesEditor({
 
                         return (
                             <div key={field.name} className="mdx-attribute-row">
-                                {showRaw ? (
-                                    <div>
+                                <div>
+                                    {isAttributeName(field.name) ? (
+                                        <input
+                                            className="mdx-attribute-name"
+                                            aria-label={`Имя атрибута: ${field.name}`}
+                                            title={field.description || undefined}
+                                            value={
+                                                renames.get(field.name) ??
+                                                (editingName === field.name ? field.name : label)
+                                            }
+                                            disabled={applying}
+                                            onFocus={() => setEditingName(field.name)}
+                                            onBlur={() => setEditingName(undefined)}
+                                            onChange={(event) => {
+                                                const name = event.currentTarget.value;
+                                                setRenames((current) => new Map(current).set(field.name, name));
+                                            }}
+                                        />
+                                    ) : (
                                         <span>{label}</span>
+                                    )}
+                                    {showRaw ? (
                                         <AttributeValueEditor
                                             label={rawLabel}
                                             value={
                                                 Object.prototype.hasOwnProperty.call(rawEdits, field.name)
                                                     ? rawEdits[field.name]
-                                                    : field.raw ?? ''
+                                                    : rawAttributeValue(field)
                                             }
-                                            placeholder={field.present ? undefined : 'Текст, {выражение} или пусто'}
+                                            placeholder="Текст, число, {выражение} или пусто"
                                             disabled={applying}
                                             language={language}
                                             onChange={(next) => {
                                                 setRawEdits((edits) => ({ ...edits, [field.name]: next }));
                                             }}
                                         />
-                                    </div>
-                                ) : (
-                                    <div>
-                                        <label htmlFor={`${draftId}-${field.name}`}>{label}</label>
-                                        {control}
-                                    </div>
-                                )}
+                                    ) : (
+                                        control
+                                    )}
+                                </div>
                                 <div className="mdx-attribute-actions">
                                     {isAttributeName(field.name) && (
                                         <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
@@ -645,11 +749,7 @@ export function VisualAttributesEditor({
                     basicSetup={{ lineNumbers: false, foldGutter: false, highlightActiveLine: false }}
                 />
             </Draft>
-            <Tooltip text="Применить атрибуты">
-                <button type="button" aria-label="Применить атрибуты" disabled={applying} onClick={apply}>
-                    <ActionIcon name="check" />
-                </button>
-            </Tooltip>
+            <Apply disabled={!hasChanges || applying} onClick={apply} />
             {!controls?.dialog && (
                 <Tooltip text="Закрыть атрибуты">
                     <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={onClose}>

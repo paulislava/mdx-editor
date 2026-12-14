@@ -46,10 +46,10 @@ test('атрибуты без метаданных и spread доступны д
         const custom = element.querySelector('[aria-label="Исходный текст: custom"]');
         const spread = element.querySelector('[aria-label="Исходный текст: ...#1"]');
         assert.ok(custom && spread);
-        await change(custom, 'custom={broken(');
+        await change(custom, '{broken(');
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 20)); });
-        assert.equal(applied, undefined); assert.equal(editorText(custom), 'custom={broken('); assert.ok(element.querySelector('[role="alert"]'));
-        await change(custom, 'custom={next()}'); await change(spread, '{...other}');
+        assert.equal(applied, undefined); assert.equal(editorText(custom), '{broken('); assert.ok(element.querySelector('[role="alert"]'));
+        await change(custom, '{next()}'); await change(spread, '{...other}');
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 20)); });
         assert.equal(applied, '<Card custom={next()} title="x" {...other} />');
     } finally { await React.act(async () => root.unmount()); element.remove(); }
@@ -112,7 +112,7 @@ test('можно удалить атрибут, переключить поле 
         })));
         assert.ok(!container.querySelector('[aria-label="Исходный текст: active"]'));
         await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: active"]').click());
-        assert.equal(editorText(container.querySelector('[aria-label="Исходный текст: active"]')), 'active={false}');
+        assert.equal(editorText(container.querySelector('[aria-label="Исходный текст: active"]')), '{false}');
         await React.act(async () => container.querySelector('[aria-label="Удалить: old"]').click());
         await React.act(async () => container.querySelector('[role="combobox"][aria-label="Добавить атрибут"]').click());
         const value = container.querySelector('[aria-label="JSX-значение: data-custom"]');
@@ -170,7 +170,7 @@ test('строковый атрибут без манифеста редакти
         })));
         assert.equal(container.querySelector('input[aria-label="title"]')?.value, 'Пример');
         await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: title"]').click());
-        assert.equal(editorText(container.querySelector('[aria-label="Исходный текст: title"]')), 'title="Пример"');
+        assert.equal(editorText(container.querySelector('[aria-label="Исходный текст: title"]')), '"Пример"');
         assert.ok(!container.querySelector('input[aria-label="title"]'));
     } finally {
         await React.act(async () => root.unmount());
@@ -220,7 +220,6 @@ test('подсказки попапа используют компонент п
                 tooltip: ({ text, children }) => React.createElement('div', { 'data-tooltip': text }, children),
             },
         })));
-        assert.ok(container.querySelector('[data-tooltip="Применить атрибуты"] button'));
         assert.ok(container.querySelector('[data-tooltip="Удалить: enabled"] button'));
     } finally {
         await React.act(async () => root.unmount());
@@ -260,6 +259,65 @@ test('флажок любого именованного атрибута пер
         assert.equal(checkbox().closest('[data-mdx-flag]')?.getAttribute('data-mdx-flag'), 'unset');
         await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
         assert.equal(applied, '<Card title={"Новый"} />');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('raw показывает значение, имя сохраняется при применении, кнопка активна только после правки', async () => {
+    const source = '<Card title="Пример" active />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (_source, opening) => { applied = opening; }, onClose() {},
+        })));
+        const button = container.querySelector('[aria-label="Применить атрибуты"]');
+        assert.equal(button.textContent, 'Применить');
+        assert.equal(button.disabled, true);
+        await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: title"]').click());
+        const raw = container.querySelector('[aria-label="Исходный текст: title"]');
+        assert.equal(editorText(raw), '"Пример"');
+        assert.equal(button.disabled, true);
+        const name = container.querySelector('[aria-label="Имя атрибута: title"]');
+        await React.act(async () => {
+            Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(name, 'heading');
+            name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            changeEditor(raw, 'новое');
+        });
+        assert.equal(applied, undefined);
+        assert.equal(button.disabled, false);
+        await React.act(async () => button.click());
+        assert.equal(applied, '<Card heading="новое" active />');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('raw различает число и строку из цифр', async () => {
+    const source = '<Card numeric={1} label="2" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (_source, opening) => { applied = opening; }, onClose() {},
+        })));
+        await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: numeric"]').click());
+        await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: label"]').click());
+        await React.act(async () => {
+            changeEditor(container.querySelector('[aria-label="Исходный текст: numeric"]'), '123');
+            changeEditor(container.querySelector('[aria-label="Исходный текст: label"]'), '"123"');
+        });
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card numeric={123} label="123" />');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

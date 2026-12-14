@@ -127,7 +127,10 @@ export type AttributeInputProps = Pick<AttributeSelectProps, 'id' | 'label' | 'v
 
 export type AttributeTooltipProps = { text: string; children: ReactElement };
 
+export type AttributeApplyProps = { disabled: boolean; onClick(): void };
+
 export type AttributeControls = {
+    apply?(props: AttributeApplyProps): ReactNode;
     input?(props: AttributeInputProps): ReactNode;
     tooltip?(props: AttributeTooltipProps): ReactNode;
     add?(props: AddAttributeProps): ReactNode;

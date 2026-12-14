@@ -226,31 +226,49 @@ function appendAttribute(opening: string, attribute: string): string {
     return `${opening.slice(0, end)} ${attribute}${opening.slice(end)}`;
 }
 
+export function rawAttributeValue(field: AttributeField): string {
+    if (!field.raw) return '';
+
+    return isAttributeName(field.name) ? field.raw.slice(field.name.length).replace(/^\s*=\s*/, '') : field.raw;
+}
+
+export function renameAttribute(field: AttributeField, name: string): string {
+    if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
+
+    return name + (field.raw?.slice(field.name.length) ?? '');
+}
+
+export async function formatRawAttribute(name: string, raw: string): Promise<string> {
+    if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
+
+    const value = raw.trim();
+
+    if (!value) return name;
+    const number = Number(value);
+    let expression = value;
+
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) {
+        if (!Number.isFinite(number)) throw new Error('Число вне диапазона JSX');
+        expression = `{${Object.is(number, -0) ? '-0' : number}}`;
+    } else if (!/^["'{]/.test(value)) {
+        expression = `"${raw
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/\r/g, '&#13;')
+            .replace(/\n/g, '&#10;')}"`;
+    }
+    const replacement = `${name}=${expression}`;
+    const [attribute, extra] = await parseOpening(`<Component ${replacement} />`);
+
+    if (extra || attribute?.name !== name) throw new Error(`Укажите одно JSX-значение для ${name}`);
+
+    return replacement;
+}
+
 export async function insertRawAttributes(opening: string, entries: { name: string; raw: string }[]): Promise<string> {
     if (!entries.length) return opening;
 
-    const attributes = await Promise.all(
-        entries.map(async ({ name, raw }) => {
-            if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
-
-            const value = raw.trim();
-
-            if (!value) return name;
-            const quoted = /^["'{]/.test(value)
-                ? value
-                : `"${raw
-                      .replace(/&/g, '&amp;')
-                      .replace(/"/g, '&quot;')
-                      .replace(/\r/g, '&#13;')
-                      .replace(/\n/g, '&#10;')}"`;
-            const replacement = `${name}=${quoted}`;
-            const [attribute, extra] = await parseOpening(`<Component ${replacement} />`);
-
-            if (extra || attribute?.name !== name) throw new Error(`Укажите одно JSX-значение для ${name}`);
-
-            return replacement;
-        }),
-    );
+    const attributes = await Promise.all(entries.map(({ name, raw }) => formatRawAttribute(name, raw)));
 
     return appendAttribute(opening, attributes.join(' '));
 }
