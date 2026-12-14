@@ -1,5 +1,6 @@
 import styled, { css, keyframes } from 'styled-components';
-import CodeMirrorCore from '@uiw/react-codemirror';
+import React, { forwardRef } from 'react';
+import CodeMirrorCore, { type ReactCodeMirrorProps, type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 
 export const Container = styled.div`
     font-size: 14px;
@@ -24,12 +25,30 @@ export const EditorContainer = styled.div`
     position: relative;
 `;
 
-export const CodeMirror = styled(CodeMirrorCore)`
-    margin-bottom: 2.8rem;
+function getCodeTheme(background = ''): 'light' | 'dark' {
+    const channels = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(background);
+
+    if (!channels) return 'light';
+
+    return channels.slice(1).every((part) => parseInt(part, 16) < 128) ? 'dark' : 'light';
+}
+
+const ThemedCodeMirror = forwardRef<ReactCodeMirrorRef, ReactCodeMirrorProps & { colorMode?: 'light' | 'dark' }>(
+    ({ colorMode, ...props }, ref) => React.createElement(CodeMirrorCore, { ...props, ref, theme: colorMode }),
+);
+ThemedCodeMirror.displayName = 'ThemedCodeMirror';
+
+export const CodeMirror = styled(ThemedCodeMirror).attrs(({ theme }) => ({
+    colorMode: getCodeTheme(theme.colors?.neutral0),
+}))`
+    margin-bottom: 0.8rem;
     max-height: calc(100vh - 90px);
     overflow-y: scroll;
 
-    color: #000;
+    & .cm-editor {
+        color: ${({ theme }) => theme.colors?.neutral800 || '#232337'};
+        background-color: ${({ theme }) => theme.colors?.neutral0 || '#fff'};
+    }
 
     & .cm-content {
         flex: 1;
@@ -70,14 +89,15 @@ export const Loader = styled.div`
     z-index: 10;
 `;
 
-export const KeysText = styled.div`
+export const KeysText = styled.details`
     margin: 1rem 0;
     font-size: 0.8em;
     display: block;
 `;
 
-export const KeysLabel = styled.div`
+export const KeysLabel = styled.summary`
     font-weight: 500;
+    cursor: pointer;
 `;
 
 export const Label = styled.label`
@@ -89,9 +109,8 @@ export const Label = styled.label`
     color: rgb(51, 55, 64);
 `;
 
-export const Buttons = styled.div`
-    padding-right: 13px;
-    padding-left: 50px;
+export const Buttons = styled.div<{ $aligned?: boolean }>`
+    padding-inline: ${({ $aligned }) => ($aligned ? '0' : '50px 13px')};
     display: flex;
     flex-flow: row wrap;
     gap: 8px;
@@ -161,10 +180,32 @@ export const BigActionButton = styled(ActionButton)<{
         `}
 `;
 
-export const ModeToggle = styled.label`
+export const ModeToggle = styled.button`
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    white-space: nowrap;
+    justify-content: center;
     min-height: 32px;
+    min-width: 32px;
+    padding: 5px;
+    color: ${({ theme }) => theme.colors?.neutral700 || '#45455c'};
+    background: ${({ theme }) => theme.colors?.neutral0 || '#fff'};
+    border: 1px solid ${({ theme }) => theme.colors?.neutral300 || '#bcbccd'};
+    border-radius: 4px;
+    cursor: pointer;
+
+    &[aria-pressed='true'] {
+        color: #fff;
+        background: ${({ theme }) => theme.colors?.buttonPrimary600 || '#4945ff'};
+        border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
+
+    &:focus-visible {
+        outline: 2px solid ${({ theme }) => theme.colors?.primary700 || '#271fe0'};
+        outline-offset: 2px;
+    }
+
+    &:disabled {
+        cursor: not-allowed;
+        opacity: 0.6;
+    }
 `;

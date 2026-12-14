@@ -42,7 +42,7 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
 
     return (
         <>
-            <BigActionButton $open={isOpen} onClick={open}>
+            <BigActionButton as="button" type="button" aria-expanded={isOpen} $open={isOpen} onClick={open}>
                 Предпросмотр
             </BigActionButton>
 

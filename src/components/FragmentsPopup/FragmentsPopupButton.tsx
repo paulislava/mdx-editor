@@ -1,4 +1,4 @@
-import React, { useState, FC, useRef } from 'react';
+import React, { useState, FC } from 'react';
 
 import * as S from '../FragmentsPopup/FragmentsPopup.styled';
 import { Fragment } from '../Editor/Editor.types';
@@ -18,15 +18,13 @@ export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({ fragments,
     const open = useSetTrue(setIsOpen);
     const close = useSetFalse(setIsOpen);
 
-    const buttonRef = useRef<HTMLDivElement>(null);
-
     if (!fragments?.length) {
         return null;
     }
 
     return (
         <>
-            <BigActionButton ref={buttonRef} $open={isOpen} onClick={open}>
+            <BigActionButton as="button" type="button" aria-expanded={isOpen} $open={isOpen} onClick={open}>
                 Фрагменты
             </BigActionButton>
             {isOpen && (

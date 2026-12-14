@@ -6,6 +6,7 @@ export const Surface = styled.div`
     --mdx-surface: ${({ theme }) => theme.colors?.neutral100 || '#f6f6f9'};
     --mdx-color: ${({ theme }) => theme.colors?.neutral800 || '#32324d'};
     --mdx-accent: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    --mdx-muted: ${({ theme }) => theme.colors?.neutral700 || '#45455c'};
     --mdx-active: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
 
     color: var(--mdx-color);
@@ -23,6 +24,7 @@ export const Surface = styled.div`
         border-radius: 4px;
         background: var(--mdx-background);
         min-height: 32px;
+        min-width: 32px;
         padding-inline: 8px;
     }
 
@@ -149,7 +151,7 @@ export const Surface = styled.div`
     }
 
     .tiptap :is([data-mdx-component-label], [data-mdx-annotation], [data-mdx-opaque]) {
-        color: var(--mdx-accent);
+        color: var(--mdx-muted);
         font: 0.85em monospace;
         background: var(--mdx-surface);
         border-radius: 3px;

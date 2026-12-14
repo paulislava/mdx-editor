@@ -85,11 +85,13 @@ test('visual switch edits formatted content and keeps the resulting MDX in sourc
 
     try {
         await act(async () => root.render(React.createElement(Field)));
-        const mode = container.querySelector('[role="switch"]');
-        assert.ok(mode);
-        assert.equal(mode.checked, false);
+        const mode = container.querySelector('button[aria-label="Визуальный режим"]');
+        assert.ok(mode, "В панели должна быть кнопка визуального режима");
+        assert.ok(mode.querySelector('svg'));
+        assert.equal(mode.getAttribute('aria-pressed'), 'false');
         assert.equal(container.querySelector('[aria-label="Форматирование MDX"]'), null);
         await act(async () => mode.click());
+        assert.equal(mode.getAttribute('aria-pressed'), 'true');
         let content = await waitForContent(container);
         assert.equal(content.querySelector('h1').textContent, 'Заголовок');
         assert.deepEqual(changed, []);
@@ -131,14 +133,69 @@ test('invalid MDX stays in the source editor with an explanation', async () => {
             visualModeEnabled: true,
             onChange: () => assert.fail('Ошибка разбора не должна менять поле Strapi'),
         })));
-        const mode = container.querySelector('[role="switch"]');
+        const mode = container.querySelector('button[aria-label="Визуальный режим"]');
         await act(async () => mode.click());
-        for (let i = 0; i < 60 && mode.checked; i++) {
+        for (let i = 0; i < 60 && mode.getAttribute('aria-pressed') === 'true'; i++) {
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
         }
-        assert.equal(mode.checked, false);
-        assert.match(container.querySelector('[role="alert"]').textContent, /Не удалось открыть визуальный режим/);
+        assert.equal(mode.getAttribute('aria-pressed'), 'false');
+        const dialog = document.querySelector('dialog[open]');
+        assert.ok(dialog, "Ошибка должна открываться в модальном окне");
+        assert.match(dialog.textContent, /Не удалось открыть визуальный режим/);
+        assert.equal(container.querySelector('[role="alert"]'), null);
+        await act(async () => dialog.querySelector("button").click());
+        assert.equal(document.querySelector('dialog[open]'), null);
         assert.match(container.querySelector('.cm-content').textContent, /Незакрытый компонент/);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('autofix failure opens a dismissible modal without changing the MDX', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const failure = new Error('Стенд не вернул ответ автоисправления.');
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: 'Неизменённый текст',
+            autoFixAdapter: { async fix() { throw failure; } },
+            onChange: () => assert.fail('Ошибка не должна менять документ'),
+        })));
+        const fix = [...container.querySelectorAll('button')].find(button => button.textContent === 'Исправить');
+        await act(async () => fix.click());
+        const dialog = document.querySelector('dialog[open]');
+        assert.ok(dialog);
+        assert.match(dialog.textContent, /Не удалось автоисправить MDX/);
+        assert.match(dialog.textContent, /Стенд не вернул ответ/);
+        assert.equal(container.querySelector('[role="alert"]'), null);
+        assert.equal(container.querySelector('.cm-content').textContent, 'Неизменённый текст');
+        await act(async () => dialog.querySelector('button').click());
+        assert.equal(document.querySelector('dialog[open]'), null);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the source editor uses the active theme and keeps the mode button accessible', async () => {
+    const { ThemeProvider } = require('styled-components');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        for (const [name, neutral0, neutral800] of [['dark', '#212134', '#ffffff'], ['light', '#ffffff', '#32324d']]) {
+            await act(async () => root.render(React.createElement(
+                ThemeProvider,
+                { theme: { colors: { neutral0, neutral800 } } },
+                React.createElement(Editor, { name: 'MDX', value: '# Текст', visualModeEnabled: true, onChange() {} }),
+            )));
+            assert.ok(container.querySelector(`.cm-theme-${name} .cm-content`));
+            const button = container.querySelector('button[aria-label="Визуальный режим"]');
+            assert.equal(button.getAttribute('aria-pressed'), 'false');
+        }
     } finally {
         await act(async () => root.unmount());
         container.remove();

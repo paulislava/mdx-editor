@@ -3,6 +3,8 @@ import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
 import type { EditorState } from '@tiptap/pm/state';
 
+import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
+
 import { createVisualSession } from './model';
 import { visualExtensions } from './extensions';
 import * as S from './VisualEditor.styled';
@@ -115,7 +117,7 @@ function VisualToolbar({ editor, readOnly }: { editor: TiptapEditor; readOnly: b
         return () => content.removeEventListener('keydown', handleKey);
     }, [editor, readOnly, startLink, state.jsxLink]);
 
-    const toggle = (label: string, title: string, pressed: boolean, action: () => void, blocked = false) => (
+    const toggle = (label: React.ReactNode, title: string, pressed: boolean, action: () => void, blocked = false) => (
         <button
             type="button"
             aria-label={title}
@@ -150,10 +152,12 @@ function VisualToolbar({ editor, readOnly }: { editor: TiptapEditor; readOnly: b
                         </option>
                     ))}
                 </select>
-                {toggle('Ж', 'Жирный', state.bold, () => editor.chain().focus().toggleBold().run())}
-                {toggle('К', 'Курсив', state.italic, () => editor.chain().focus().toggleItalic().run())}
-                {toggle('Ч', 'Подчёркивание', state.underline, () => editor.chain().focus().toggleUnderline().run())}
-                {toggle('З', 'Зачёркивание', state.strike, () => editor.chain().focus().toggleStrike().run())}
+                {toggle(<strong>B</strong>, 'Жирный', state.bold, () => editor.chain().focus().toggleBold().run())}
+                {toggle(<em>I</em>, 'Курсив', state.italic, () => editor.chain().focus().toggleItalic().run())}
+                {toggle(<u>U</u>, 'Подчёркивание', state.underline, () =>
+                    editor.chain().focus().toggleUnderline().run(),
+                )}
+                {toggle(<s>S</s>, 'Зачёркивание', state.strike, () => editor.chain().focus().toggleStrike().run())}
                 {state.jsxLink ? (
                     <button type="button" disabled title="Адрес ссылки в JSX редактируется в режиме кода">
                         Ссылка
@@ -343,7 +347,9 @@ function VisualDocument({
     return (
         <>
             {editor && <VisualToolbar editor={editor} readOnly={readOnly} />}
-            {error && <S.Status role="alert">{error}</S.Status>}
+            {error && (
+                <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
+            )}
             <EditorContent editor={editor} />
         </>
     );
