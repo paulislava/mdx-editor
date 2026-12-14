@@ -362,6 +362,7 @@ export function serializeVisualDocument(
             case 'mdxInlineComponent':
                 return raw(rawComponent(node));
             case 'mdxBlock':
+            case 'mdxFragment':
                 return raw(attrs.raw);
             default:
                 throw new Error(`Не удалось записать блок MDX (${node.type})`);

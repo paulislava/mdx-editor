@@ -7,15 +7,23 @@ import { useSetFalse, useSetTrue } from '../../hooks/booleans';
 import { BigActionButton } from '../Editor/Editor.styled';
 import { ActionIcon } from '../Editor/ActionIcon';
 import { Popup } from '../Popup/Popup';
+import { createFragmentReference } from '../../utils/fragmentMarker';
 
 type FragmentsPopupButtonProps = {
     fragments?: Fragment[];
-    onChooseFragment(fragment: Fragment): void;
+    allowCopy?: boolean;
+    disabled?: boolean;
+    onChooseFragment(fragment: Fragment, linked: boolean): void;
 };
 
 const keys = ['fragments'];
 
-export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({ fragments, onChooseFragment }) => {
+export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({
+    fragments,
+    allowCopy,
+    disabled,
+    onChooseFragment,
+}) => {
     const [isOpen, setIsOpen] = useState(false);
     const open = useSetTrue(setIsOpen);
     const close = useSetFalse(setIsOpen);
@@ -33,6 +41,7 @@ export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({ fragments,
                     aria-label="Фрагменты"
                     title="Фрагменты"
                     aria-expanded={isOpen}
+                    disabled={disabled}
                     $compact
                     $open={isOpen}
                     onClick={open}
@@ -43,22 +52,42 @@ export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({ fragments,
             {isOpen && (
                 <Popup isOpen={isOpen} onClose={close} title="Фрагменты" keys={keys}>
                     <S.Fragments>
-                        {fragments.map((fragment) => (
-                            <S.Fragment
-                                onClick={() => {
-                                    close();
-                                    onChooseFragment(fragment);
-                                }}
-                                key={fragment.Title}
-                            >
-                                <S.FragmentContent>
-                                    <S.FragmentTitle>{fragment.Title}</S.FragmentTitle>
-                                    {fragment.Description && <S.Description>{fragment.Description}</S.Description>}
-                                </S.FragmentContent>
+                        {fragments.map((fragment) => {
+                            const linked = Boolean(createFragmentReference(fragment.documentId));
+                            const choose = (asReference: boolean) => {
+                                close();
+                                onChooseFragment(fragment, asReference);
+                            };
 
-                                {fragment.Preview && <S.Preview src={fragment.Preview.url} />}
-                            </S.Fragment>
-                        ))}
+                            return (
+                                <S.Fragment key={fragment.documentId ?? fragment.Title}>
+                                    <S.FragmentAction
+                                        type="button"
+                                        aria-label={`Вставить фрагмент ${fragment.Title}`}
+                                        disabled={disabled}
+                                        onClick={() => choose(linked)}
+                                    >
+                                        <S.FragmentContent>
+                                            <S.FragmentTitle as="span">{fragment.Title}</S.FragmentTitle>
+                                            {fragment.Description && (
+                                                <S.Description>{fragment.Description}</S.Description>
+                                            )}
+                                        </S.FragmentContent>
+                                        {fragment.Preview && <S.Preview src={fragment.Preview.url} alt="" />}
+                                    </S.FragmentAction>
+                                    {allowCopy && linked && (
+                                        <S.FragmentCopy
+                                            type="button"
+                                            aria-label={`Вставить копию фрагмента ${fragment.Title}`}
+                                            disabled={disabled}
+                                            onClick={() => choose(false)}
+                                        >
+                                            Вставить копию
+                                        </S.FragmentCopy>
+                                    )}
+                                </S.Fragment>
+                            );
+                        })}
                     </S.Fragments>
                 </Popup>
             )}

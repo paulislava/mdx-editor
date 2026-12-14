@@ -176,12 +176,70 @@ export const Surface = styled.div`
         margin-block: 0.5em;
     }
 
-    .tiptap :is([data-mdx-component-label], [data-mdx-annotation], [data-mdx-opaque]) {
+    .tiptap :is([data-mdx-component-label], [data-mdx-annotation], [data-mdx-opaque], [data-mdx-fragment]) {
         color: var(--mdx-muted);
         font: 0.85em monospace;
         background: var(--mdx-surface);
         border-radius: 3px;
         padding: 0.12em 0.35em;
+    }
+
+    .tiptap :is(div[data-mdx-opaque], [data-mdx-fragment]) {
+        width: fit-content;
+        max-width: 100%;
+    }
+
+    .tiptap [data-mdx-fragment] {
+        margin-block: 0.55em;
+    }
+
+    .tiptap [data-mdx-component-card] {
+        width: fit-content;
+        max-width: 100%;
+        padding: 6px 8px;
+        margin-block: 0.45em;
+        border: 1px solid var(--mdx-border);
+        border-radius: 4px;
+        background: var(--mdx-surface);
+    }
+
+    .tiptap span[data-mdx-component-card] {
+        display: inline-grid;
+        margin-block: 2px;
+        vertical-align: middle;
+    }
+
+    .tiptap [data-mdx-component-card-label] {
+        color: var(--mdx-muted);
+        font: 0.85em monospace;
+    }
+
+    .tiptap [data-mdx-attribute-table] {
+        display: table;
+        margin-block-start: 4px;
+        border-collapse: collapse;
+        color: var(--mdx-color);
+        font: 0.9em monospace;
+    }
+
+    .tiptap [data-mdx-attribute-row] {
+        display: table-row;
+    }
+
+    .tiptap :is([data-mdx-attribute-name], [data-mdx-attribute-value]) {
+        display: table-cell;
+        border: 1px solid var(--mdx-border);
+        padding: 3px 6px;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+    }
+
+    .tiptap [data-mdx-attribute-name] {
+        font-weight: 600;
+    }
+
+    .tiptap [contenteditable='false'] [data-mdx-attribute-value] {
+        cursor: text;
     }
 
     .tiptap [data-mdx-diagnostic='error'] {

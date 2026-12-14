@@ -25,10 +25,12 @@ const Options = styled.div`
 
 export function ComponentPicker({
     names,
+    labels,
     onSelect,
     onClose,
 }: {
     names: string[];
+    labels: Record<string, string>;
     onSelect(name: string): void;
     onClose(): void;
 }) {
@@ -37,7 +39,9 @@ export function ComponentPicker({
     const focusSearch = useCallback((input: HTMLInputElement | null) => input?.focus(), []);
     const listId = useId();
     const prefix = query.trim().replace(/^</, '').toLowerCase();
-    const matches = names.filter((name) => name.toLowerCase().includes(prefix));
+    const matches = names.filter(
+        (name) => name.toLowerCase().includes(prefix) || labels[name]?.toLowerCase().includes(prefix),
+    );
     const select = () => {
         if (matches[active]) onSelect(matches[active]);
     };
@@ -93,7 +97,7 @@ export function ComponentPicker({
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={() => onSelect(name)}
                         >
-                            {name}
+                            {labels[name] ?? name}
                         </button>
                     ))}
                 </Options>

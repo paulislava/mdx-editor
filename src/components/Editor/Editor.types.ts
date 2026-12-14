@@ -7,21 +7,24 @@ interface EditorFieldProps {
     value?: Maybe<string>;
 }
 
-export type MdxComponents = Record<
-    string,
-    {
-        name: string;
-        type: string;
-        possibleTypes: string[];
-        possibleValues: string[];
-    }[]
->;
+export type MdxAttribute = {
+    name: string;
+    type?: string;
+    description?: string;
+    possibleTypes?: string[];
+    possibleValues?: (string | number | boolean)[];
+    valueDescriptions?: { value: string | number | boolean; description: string }[];
+};
+
+export type MdxComponentDefinition = MdxAttribute[] | { description: string; attributes: MdxAttribute[] };
+export type MdxComponents = Record<string, MdxComponentDefinition>;
 
 export interface EditorOnChangeEvent {
     target: EditorFieldProps;
 }
 
 export type Fragment = {
+    documentId?: string;
     Title: string;
     Content: string;
     Description?: string;

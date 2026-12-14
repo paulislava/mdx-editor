@@ -70,16 +70,28 @@ export const useMdxRenderLinter = (
     previewRef: RefObject<HTMLIFrameElement>,
     onFixError?: (error: MdxRenderError) => void,
     previewUrl?: string,
+    preview?: { source: string; remapError(error: MdxRenderError): MdxRenderError },
 ) => {
-    const [report, setReport] = useState<{ value: unknown; previewUrl?: string; errors: MdxRenderError[] }>();
+    const previewSource = preview?.source ?? String(value ?? '');
+    const remapError = preview?.remapError;
+    const [report, setReport] = useState<{
+        value: unknown;
+        previewUrl?: string;
+        previewSource: string;
+        errors: MdxRenderError[];
+    }>();
     const renderErrors =
-        report?.value === value && report?.previewUrl === previewUrl
+        report?.value === value && report?.previewUrl === previewUrl && report?.previewSource === previewSource
             ? report?.errors ?? noRenderErrors
             : noRenderErrors;
 
     useEffect(() => {
         setReport((previous) =>
-            previous?.value === value && previous?.previewUrl === previewUrl ? previous : undefined,
+            previous?.value === value &&
+            previous?.previewUrl === previewUrl &&
+            previous?.previewSource === previewSource
+                ? previous
+                : undefined,
         );
         const origin = getPreviewOrigin(previewUrl);
         const handleMessage = (event: MessageEvent) => {
@@ -88,11 +100,16 @@ export const useMdxRenderLinter = (
             if (previewUrl && event.origin !== origin) return;
 
             if (Array.isArray(event.data?.mdxDiagnostics)) {
-                if (event.data.mdxSource === (value ?? '')) {
+                if (event.data.mdxSource === previewSource) {
                     setReport({
                         value,
                         previewUrl,
-                        errors: uniqueDiagnostics(event.data.mdxDiagnostics.filter(isRenderError)),
+                        previewSource,
+                        errors: uniqueDiagnostics(
+                            event.data.mdxDiagnostics
+                                .filter(isRenderError)
+                                .map((error: MdxRenderError) => remapError?.(error) ?? error),
+                        ),
                     });
                 }
 
@@ -105,13 +122,18 @@ export const useMdxRenderLinter = (
                 try {
                     const error: unknown = JSON.parse(event.data.mdxError);
 
-                    if (isRenderError(error) && matchesLegacyComponent(error, String(value ?? ''))) {
+                    if (isRenderError(error) && matchesLegacyComponent(error, previewSource)) {
                         setReport((prev) => ({
                             value,
                             previewUrl,
+                            previewSource,
                             errors: uniqueDiagnostics([
-                                ...(prev?.value === value && prev?.previewUrl === previewUrl ? prev?.errors ?? [] : []),
-                                error,
+                                ...(prev?.value === value &&
+                                prev?.previewUrl === previewUrl &&
+                                prev?.previewSource === previewSource
+                                    ? prev?.errors ?? []
+                                    : []),
+                                remapError?.(error) ?? error,
                             ]),
                         }));
                     }
@@ -124,7 +146,7 @@ export const useMdxRenderLinter = (
         window.addEventListener('message', handleMessage);
 
         return () => window.removeEventListener('message', handleMessage);
-    }, [value, previewRef, previewUrl]);
+    }, [value, previewRef, previewUrl, previewSource, remapError]);
 
     const renderLinter = useMemo(
         () =>

@@ -3,6 +3,10 @@
 import { getSchema, type JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 
+import { componentAttributes, componentDescription } from '../../utils/componentManifest';
+import { createFragmentReference, standaloneFragmentReference } from '../../utils/fragmentMarker';
+import type { Fragment, MdxComponents } from '../Editor/Editor.types';
+
 import { visualExtensions } from './extensions';
 import { serializeVisualDocument } from './serialize';
 import { openingTagEnd } from './attributeSource';
@@ -15,6 +19,8 @@ export type VisualSession = {
     serialize(doc: JSONContent): string;
     projectDiagnosticSource(source: string): { doc: ProseMirrorNode; blocks: ReadonlyMap<number, SourceRange> };
     createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
+    createFragment(documentId: string): JSONContent;
+    attributeRows(opening: string): AttributeRow[];
     attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
     acceptAttributeEdit(sourceId: number, opening: string, doc: JSONContent, expectedSource: string): void;
 };
@@ -28,7 +34,65 @@ export type VisualSource = {
     spans: Map<number, SourceSpan>;
     parse: (source: string) => VisualMdxNode;
     stringify: (node: VisualMdxNode) => string;
+    fragments: readonly Pick<Fragment, 'Title' | 'Content' | 'documentId'>[];
+    components?: MdxComponents | null;
 };
+
+type AttributeRow = { name: string; value: string };
+type JsxAttribute = {
+    type?: string;
+    name?: string;
+    value?:
+        | string
+        | null
+        | {
+              value?: string;
+              data?: { estree?: { body?: { expression?: { type: string; value?: unknown } }[] } };
+          };
+    position?: { start: { offset?: number }; end: { offset?: number } };
+};
+
+function literalAttribute(value: JsxAttribute['value']): unknown {
+    if (value === null) return true;
+
+    if (!value || typeof value === 'string') return value;
+    const expression = value.data?.estree?.body?.[0]?.expression;
+
+    if (expression?.type === 'Literal') return expression.value;
+
+    // Signed numbers are unary expressions in ESTree.
+    const text = value.value?.trim();
+
+    return text && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : undefined;
+}
+
+function attributeRowsFromNode(source: string, node: VisualMdxNode, components?: MdxComponents | null): AttributeRow[] {
+    const attributes = componentAttributes(components?.[node.name ?? '']);
+
+    return ((node.attributes ?? []) as JsxAttribute[]).flatMap((attribute) => {
+        const start = attribute.position?.start.offset;
+        const end = attribute.position?.end.offset;
+
+        if (start == null || end == null) return [];
+        const raw = source.slice(start, end);
+
+        if (attribute.type === 'mdxJsxExpressionAttribute') return [{ name: '...', value: raw }];
+
+        if (!attribute.name) return [];
+        const rest = raw.slice(attribute.name.length).trim();
+        const definition = attributes.find(({ name }) => name === attribute.name);
+        const label = definition?.description?.trim();
+        const literal = literalAttribute(attribute.value);
+        const description = definition?.valueDescriptions?.find(({ value }) => value === literal)?.description?.trim();
+
+        return [
+            {
+                name: label || attribute.name,
+                value: description || (rest.startsWith('=') ? rest.slice(1).trim() : 'true'),
+            },
+        ];
+    });
+}
 
 type Mark = NonNullable<JSONContent['marks']>[number];
 
@@ -116,7 +180,19 @@ const inlineMarks: Record<string, string> = {
 const jsxMarks: Record<string, string> = { u: 'underline', strong: 'bold', em: 'italic', del: 'strike' };
 
 function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
-    const { source, blocks, spans } = context;
+    const { source, blocks, spans, components } = context;
+    const fragmentTitles = new Map<string, Set<string>>();
+    const titlesById = new Map(context.fragments.map(({ documentId, Title }) => [documentId, Title]));
+    let longestFragment = 0;
+    context.fragments.forEach((fragment) => {
+        const text = fragment.Content?.replace(/\r\n?/g, '\n').trim();
+
+        if (!text) return;
+        const titles = fragmentTitles.get(text) ?? new Set<string>();
+        titles.add(fragment.Title);
+        fragmentTitles.set(text, titles);
+        longestFragment = Math.max(longestFragment, text.length);
+    });
     const raw = (ast: VisualMdxNode) => {
         const { start, end } = range(ast);
 
@@ -195,15 +271,38 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         if (openingEnd <= start || openingEnd > end) return unsupported(ast.type);
         const opening = source.slice(start, openingEnd);
 
-        if (opening.endsWith('/>')) return opaque(ast, isInline, `<${ast.name ?? '…'} />`);
+        const displayLabel = componentDescription(components?.[ast.name ?? '']);
+        const attributeRows = attributeRowsFromNode(source, ast, components);
+
+        if (opening.endsWith('/>')) {
+            return remember(ast, {
+                type: isInline ? 'mdxInline' : 'mdxBlock',
+                attrs: {
+                    raw: raw(ast),
+                    label: `<${ast.name ?? '…'} />`,
+                    displayLabel,
+                    componentCard: true,
+                    attributeRows,
+                },
+            });
+        }
         const closingStart = source.lastIndexOf('</', end - 1);
 
         if (closingStart < openingEnd) return unsupported(ast.type);
 
+        const componentCard = !ast.children?.length;
+
         return remember(ast, {
             type: isInline ? 'mdxInlineComponent' : 'mdxComponent',
-            attrs: { name: ast.name, opening, closing: source.slice(closingStart, end) },
-            content: isInline ? phrasing(ast.children) : blockChildren(ast.children, !ast.children?.length),
+            attrs: {
+                name: ast.name,
+                opening,
+                closing: source.slice(closingStart, end),
+                displayLabel,
+                componentCard,
+                attributeRows: componentCard ? attributeRows : [],
+            },
+            content: isInline ? phrasing(ast.children) : blockChildren(ast.children, !ast.children?.length, true),
         });
     }
 
@@ -281,7 +380,11 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         }
     }
 
-    function blockChildren(children: VisualMdxNode[] = [], requireParagraph = false): JSONContent[] {
+    function blockChildren(
+        children: VisualMdxNode[] = [],
+        requireParagraph = false,
+        matchFragments = false,
+    ): JSONContent[] {
         const content: JSONContent[] = [];
         const bareBreak = (node: VisualMdxNode) =>
             node.type === 'mdxJsxFlowElement' &&
@@ -291,8 +394,33 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
 
         for (let index = 0; index < children.length; index += 1) {
             const first = children[index];
+            // Only match complete sibling ranges. Never search inside a block or inline text.
+            let best: { end: number; title: string; text: string } | undefined;
 
-            if (!bareBreak(first)) {
+            if (matchFragments && longestFragment) {
+                const { start } = range(first);
+                for (let last = index; last < children.length; last += 1) {
+                    const text = source.slice(start, range(children[last]).end);
+                    const normalized = text.replace(/\r\n?/g, '\n').trim();
+
+                    if (normalized.length > longestFragment) break;
+                    // A duplicate content with different titles has no reliable identity.
+                    const titles = fragmentTitles.get(normalized);
+
+                    if (titles?.size === 1) best = { end: last, title: Array.from(titles)[0], text };
+                }
+            }
+
+            if (best) {
+                const last = children[best.end];
+                content.push(
+                    remember(
+                        { type: 'mdxFragment', position: { start: first.position.start, end: last.position.end } },
+                        { type: 'mdxFragment', attrs: { title: best.title, raw: best.text } },
+                    ),
+                );
+                index = best.end;
+            } else if (!bareBreak(first)) {
                 content.push(block(first));
             } else {
                 const breaks: JSONContent[] = [{ type: 'hardBreak' }];
@@ -380,8 +508,20 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
 
                 return picture ? rememberBlock('paragraph', undefined, [picture]) : component(ast, false);
             }
-            case 'mdxFlowExpression':
+            case 'mdxFlowExpression': {
+                const { start, end } = range(ast);
+                const fragmentId = standaloneFragmentReference(source, start, end)?.id;
+
+                if (fragmentId) {
+                    return rememberBlock('mdxFragment', {
+                        raw: raw(ast),
+                        title: titlesById.get(fragmentId) ?? 'Недоступный фрагмент',
+                        fragmentId,
+                    });
+                }
+
                 return opaque(ast, false, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : 'Выражение MDX');
+            }
             case 'mdxLegacyHtmlComment':
                 return opaque(ast, false, 'Комментарий HTML');
             case 'mdxLegacyDisplayMath':
@@ -396,13 +536,14 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         }
     }
 
-    return { type: 'doc', content: blockChildren(root.children, !root.children?.length) };
+    return { type: 'doc', content: blockChildren(root.children, !root.children?.length, true) };
 }
 
 const protectedTypes = new Set([
     'mdxComponent',
     'mdxInlineComponent',
     'mdxBlock',
+    'mdxFragment',
     'mdxInline',
     'mdxHeadingAnnotation',
     'image',
@@ -412,12 +553,17 @@ function protectedStructure(
     node: JSONContent,
     canonical = (child: JSONContent) => child.attrs,
     isNew = (_child: JSONContent) => false,
+    omitted = (_child: JSONContent) => false,
 ): unknown[] {
-    const descendants = node.content?.flatMap((child) => protectedStructure(child, canonical, isNew)) ?? [];
+    if (omitted(node)) return [];
+    const descendants = node.content?.flatMap((child) => protectedStructure(child, canonical, isNew, omitted)) ?? [];
 
     if (!protectedTypes.has(node.type) || isNew(node)) return descendants;
     const attrs = { ...canonical(node) };
     delete attrs.sourceId;
+    delete attrs.attributeRows;
+    delete attrs.displayLabel;
+    delete attrs.componentCard;
 
     return [[node.type, attrs, descendants]];
 }
@@ -439,6 +585,9 @@ function semanticDocument(node: JSONContent): JSONContent {
     const attrs = { ...node.attrs };
     delete attrs.sourceId;
     delete attrs.spread;
+    delete attrs.attributeRows;
+    delete attrs.displayLabel;
+    delete attrs.componentCard;
     const marks = node.marks
         ?.filter((mark) => mark.type !== 'mdxSource')
         .map((mark) =>
@@ -472,24 +621,71 @@ function semanticDocument(node: JSONContent): JSONContent {
 
 const schema = getSchema(visualExtensions);
 
-export async function createVisualSession(source: string): Promise<VisualSession> {
+export async function createVisualSession(
+    source: string,
+    fragments: readonly Pick<Fragment, 'Title' | 'Content' | 'documentId'>[] = [],
+    components?: MdxComponents | null,
+): Promise<VisualSession> {
     const { parseVisualMdx: parse, stringifyVisualMdx: stringify } = await loadVisualParser();
-    const context: VisualSource = { source, parse, stringify, blocks: new Map(), spans: new Map() };
+    const context: VisualSource = {
+        source,
+        parse,
+        stringify,
+        fragments,
+        components,
+        blocks: new Map(),
+        spans: new Map(),
+    };
     const root = parse(source);
     const original = schema.nodeFromJSON(projection(context, root));
     original.check();
     const content: JSONContent = original.toJSON();
     checkFormatting(content);
-    const protectedOriginal = JSON.stringify(protectedStructure(content));
+    const removableOriginalIds = new Set<number>();
     function rememberOriginal(node: JSONContent) {
         const tracked = context.blocks.get(node.attrs?.sourceId);
 
-        if (tracked) tracked.original = node;
+        if (tracked) {
+            tracked.original = node;
+            const raw = source.slice(tracked.start, tracked.end);
+            const comment =
+                tracked.ast.type === 'mdxLegacyHtmlComment' ||
+                ((tracked.ast.type === 'mdxFlowExpression' || tracked.ast.type === 'mdxTextExpression') &&
+                    /^\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}$/u.test(raw));
+
+            if (node.type === 'mdxFragment' || comment) removableOriginalIds.add(node.attrs.sourceId);
+        }
         node.content?.forEach(rememberOriginal);
     }
     rememberOriginal(content);
     const approvedOpenings = new Map<number, Set<string>>();
     const newComponents = new Map<number, JSONContent>();
+    const fragmentBodies = new Map<string, JSONContent[]>();
+    const expandFragments = (node: JSONContent): JSONContent[] => {
+        if (node.type !== 'mdxFragment' || node.attrs?.fragmentId) {
+            return [{ ...node, content: node.content?.flatMap(expandFragments) }];
+        }
+        const { raw } = node.attrs;
+        let body = fragmentBodies.get(raw);
+
+        if (!body) {
+            body =
+                projection(
+                    {
+                        ...context,
+                        source: raw,
+                        fragments: [],
+                        blocks: new Map(),
+                        spans: new Map(),
+                    },
+                    parse(raw),
+                ).content ?? [];
+            fragmentBodies.set(raw, body);
+        }
+
+        return body;
+    };
+    const expandedSemantics = (doc: JSONContent) => JSON.stringify(semanticDocument(expandFragments(doc)[0]));
     let inspected: { source: string; doc: ProseMirrorNode; blocks: Map<number, SourceBlock> } = {
         source,
         doc: original,
@@ -515,24 +711,63 @@ export async function createVisualSession(source: string): Promise<VisualSession
         if (!previous) return node.attrs;
         const field = typeof previous.opening === 'string' ? 'opening' : 'raw';
         const next = node.attrs?.[field];
+        const attrs = { ...node.attrs, attributeRows: previous.attributeRows, displayLabel: previous.displayLabel };
 
-        return approvedOpenings.get(id)?.has(next) ? { ...node.attrs, [field]: previous[field] } : node.attrs;
+        return approvedOpenings.get(id)?.has(next) ? { ...attrs, [field]: previous[field] } : attrs;
     };
     const session: VisualSession = {
         content: original.toJSON(),
         projectDiagnosticSource: reproject,
+        attributeRows(opening) {
+            try {
+                const name = /^<([A-Za-z][\w.:-]*)/.exec(opening)?.[1];
+
+                if (!name) return [];
+                const sample = opening + (/\/\s*>$/.test(opening) ? '' : `</${name}>`);
+                const root = parse(sample);
+                const find = (node: VisualMdxNode): VisualMdxNode | undefined =>
+                    node.name === name ? node : node.children?.map(find).find(Boolean);
+                const node = find(root);
+
+                return node ? attributeRowsFromNode(sample, node, components) : [];
+            } catch {
+                return [];
+            }
+        },
+        createFragment(documentId) {
+            const raw = createFragmentReference(documentId);
+            const item = fragments.find((fragment) => fragment.documentId === documentId);
+
+            if (!raw || !item) throw new Error('Фрагмент недоступен');
+            const sourceId = -newComponents.size - 1;
+            const node = schema.nodeFromJSON({
+                type: 'mdxFragment',
+                attrs: { sourceId, raw, fragmentId: documentId, title: item.Title },
+            });
+            newComponents.set(sourceId, node.toJSON());
+
+            return node.toJSON();
+        },
         createComponent(name, withChildren, inline = false) {
             if (!/^[A-Z][\w:-]*(?:\.[A-Za-z_$][\w$]*)*$/.test(name)) throw new Error('Некорректное имя компонента');
             const sourceId = -newComponents.size - 1;
+            const displayLabel = componentDescription(components?.[name]);
             const component: JSONContent = withChildren
                 ? {
                       type: inline ? 'mdxInlineComponent' : 'mdxComponent',
-                      attrs: { name, opening: `<${name}>`, closing: `</${name}>`, sourceId },
+                      attrs: { name, opening: `<${name}>`, closing: `</${name}>`, displayLabel, sourceId },
                       content: inline ? [] : [{ type: 'paragraph' }],
                   }
                 : {
                       type: inline ? 'mdxInline' : 'mdxBlock',
-                      attrs: { raw: `<${name} />`, label: `<${name} />`, sourceId },
+                      attrs: {
+                          raw: `<${name} />`,
+                          label: `<${name} />`,
+                          displayLabel,
+                          sourceId,
+                          componentCard: true,
+                          attributeRows: [],
+                      },
                   };
             const normalized = schema.nodeFromJSON(component).toJSON();
             newComponents.set(sourceId, normalized);
@@ -607,16 +842,38 @@ export async function createVisualSession(source: string): Promise<VisualSession
                 return true;
             };
 
+            const presentIds = new Set<number>();
+            const collectIds = (node: JSONContent) => {
+                if (typeof node.attrs?.sourceId === 'number') presentIds.add(node.attrs.sourceId);
+                node.content?.forEach(collectIds);
+            };
+            collectIds(json);
+            const protectedOriginal = JSON.stringify(
+                protectedStructure(
+                    content,
+                    undefined,
+                    undefined,
+                    (node) => removableOriginalIds.has(node.attrs?.sourceId) && !presentIds.has(node.attrs.sourceId),
+                ),
+            );
+
             if (JSON.stringify(protectedStructure(json, canonicalAttributes, isNew)) !== protectedOriginal) {
                 throw new Error('Компоненты, выражения и комментарии можно изменить в исходном MDX');
             }
             const expected = JSON.stringify(semanticDocument(json));
+            let expectedWithExpandedFragments: string | undefined;
             for (const mode of ['preserve', 'markdown', 'jsx'] as const) {
                 const result = serializeVisualDocument(context, content, json, mode);
                 try {
                     const candidate = reproject(result);
 
-                    if (JSON.stringify(semanticDocument(candidate.doc.toJSON())) === expected) {
+                    const next: JSONContent = candidate.doc.toJSON();
+                    const matches =
+                        JSON.stringify(semanticDocument(next)) === expected ||
+                        (fragments.length &&
+                            expandedSemantics(next) === (expectedWithExpandedFragments ??= expandedSemantics(json)));
+
+                    if (matches) {
                         inspected = candidate;
 
                         return result;

@@ -122,3 +122,22 @@ test('changing Storybook clears diagnostics from the former renderer', async () 
         delete global.IS_REACT_ACT_ENVIRONMENT;
     }
 });
+
+test('preview diagnostics match expanded source and map back to the editor', async () => {
+    const dom = new JSDOM('<div id="root"></div><iframe></iframe>');
+    global.window = dom.window; global.document = dom.window.document; global.IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.getElementById('root'));
+    const previewRef = { current: document.querySelector('iframe') };
+    const source = 'marker';
+    let errors;
+    const preview = { source: 'expanded', remapError: (error) => ({ ...error, line: 1, column: 1 }) };
+    function Editor() { ({ renderErrors: errors } = useMdxRenderLinter(source, previewRef, undefined, undefined, preview)); return null; }
+    const send = (data) => { const event = new window.MessageEvent('message', { data }); Object.defineProperty(event, 'source', { value: previewRef.current.contentWindow }); window.dispatchEvent(event); };
+    try {
+        await React.act(async () => root.render(React.createElement(Editor)));
+        await React.act(async () => send({ mdxSource: 'expanded', mdxDiagnostics: [{ message: 'bad', line: 3, column: 2 }] }));
+        assert.deepEqual(errors, [{ message: 'bad', line: 1, column: 1 }]);
+        await React.act(async () => send({ mdxSource: source, mdxDiagnostics: [{ message: 'stale' }] }));
+        assert.deepEqual(errors, [{ message: 'bad', line: 1, column: 1 }]);
+    } finally { await React.act(async () => root.unmount()); dom.window.close(); delete global.window; delete global.document; delete global.IS_REACT_ACT_ENVIRONMENT; }
+});

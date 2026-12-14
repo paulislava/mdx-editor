@@ -662,3 +662,93 @@ test('preview highlight survives editor-only trailing paragraphs and is cleared 
         container.remove();
     }
 });
+
+test('an entire catalogue fragment is shown on one line and an opaque label has a compact background', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const fragment = { Title: 'Блок подписки', Content: '<Panel>\n\nПодписка\n\n</Panel>\n\n**Подробнее**' };
+    const source = `До\n\n${fragment.Content}\n\n{/* Комментарий */}\n\nПосле\n`;
+    const changes = [];
+    try {
+        const config = {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        };
+        await act(async () => root.render(React.createElement(Editor, config)));
+        const content = await waitForContent(container);
+        assert.equal(content.querySelector('[data-mdx-fragment]'), null);
+        await act(async () => root.render(React.createElement(Editor, { ...config, fragments: [fragment] })));
+        const card = container.querySelector('[data-mdx-fragment]');
+        assert.ok(card);
+        assert.equal(card.textContent, 'Фрагмент: Блок подписки');
+        assert.equal(card.tagName, 'DIV');
+        assert.equal(container.querySelector('[data-mdx-component]'), null);
+        const comment = container.querySelector('[data-mdx-opaque]');
+        assert.equal(comment.tagName, 'DIV');
+        assert.equal(getComputedStyle(comment).maxWidth, '100%');
+        assert.equal(getComputedStyle(card).maxWidth, '100%');
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('selecting an unchanged fragment in visual mode inserts a linked card and undo removes the link', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const fragment = { Title: 'Связанный блок', Content: '**Содержимое**', documentId: 'common-fragment' };
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'До\n',
+            visualModeEnabled: true, defaultVisualMode: true, fragments: [fragment],
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const button = container.querySelector('button[aria-label="Фрагменты"]');
+        assert.ok(button);
+        await act(async () => button.click());
+        await act(async () => container.querySelector('button[aria-label="Вставить фрагмент Связанный блок"]').click());
+        assert.equal(content.querySelector('[data-mdx-fragment-id="common-fragment"]').textContent, 'Фрагмент: Связанный блок');
+        assert.equal(changes.at(-1), 'До\n\n{/* mdx-fragment:common-fragment */}\n');
+        await act(async () => content.editor.commands.undo());
+        assert.equal(changes.at(-1), 'До\n');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('a selected MDX comment can be removed with the visual toolbar and restored with Undo', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '# До\n\n{/* Заметка */}\n\nПосле\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let comment;
+        editor.state.doc.descendants((node, position) => {
+            if (node.attrs.label === 'Комментарий MDX') comment = position;
+        });
+        await act(async () => editor.commands.setNodeSelection(comment));
+        const remove = container.querySelector('button[aria-label="Удалить комментарий"]');
+        assert.ok(remove);
+        await act(async () => remove.click());
+        assert.equal(content.querySelector('[data-mdx-opaque]'), null);
+        assert.equal(changes.at(-1), '# До\n\nПосле\n');
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

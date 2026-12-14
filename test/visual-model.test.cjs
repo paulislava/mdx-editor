@@ -291,3 +291,112 @@ test('вставка компонента внутри текста сохран
     ];
     assert.equal(session.serialize(doc), 'A <Card />&amp; B &#169; C\n');
 });
+
+test('целые фрагменты становятся защищённой карточкой и сохраняют соседние правки', async () => {
+    const create = require(modelPath).createVisualSession;
+    const fragment = { Title: 'Пример', Content: '## Заголовок\n\nТекст **фрагмента**' };
+    const input = 'До\r\n\r\n## Заголовок\r\n\r\nТекст **фрагмента**\r\n\r\nПосле\r\n';
+    const session = await create(input, [fragment]);
+    const cards = nodes(session.content).filter(node => node.type === 'mdxFragment');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].attrs.title, 'Пример');
+    assert.equal(session.serialize(session.content), input);
+    const doc = structuredClone(session.content);
+    edit(doc, 'После', 'Дальше');
+    assert.equal(session.serialize(doc), input.replace('После', 'Дальше'));
+    doc.content = doc.content.filter(node => node.type !== 'mdxFragment');
+    assert.equal(session.serialize(doc), 'До\r\n\r\nДальше\r\n');
+});
+
+test('совпадение целых блоков выбирает самый длинный фрагмент и не захватывает код или часть текста', async () => {
+    const create = require(modelPath).createVisualSession;
+    const fragments = [{ Title: 'Короткий', Content: 'Один' }, { Title: 'Длинный', Content: 'Один\n\nДва' }];
+    const input = 'Один\n\nДва\n\nОдин внутри строки\n\n```\nОдин\n```\n';
+    const session = await create(input, fragments);
+    assert.deepEqual(nodes(session.content).filter(node => node.type === 'mdxFragment').map(node => node.attrs.title), ['Длинный']);
+    assert.equal(session.serialize(session.content), input);
+});
+
+test('обычный текст можно отредактировать до точного совпадения с фрагментом', async () => {
+    const { createVisualSession } = require(modelPath);
+    const fragments = [{ Title: 'Шаблон', Content: 'Готово' }];
+    const source = 'Готово\n\nПочти готово\n';
+    const session = await createVisualSession(source, fragments);
+    const doc = structuredClone(session.content);
+    edit(doc, 'Почти готово', 'Готово');
+    assert.equal(session.serialize(doc), 'Готово\n\nГотово\n');
+});
+
+test('фрагмент с блоком кода сворачивается по полному диапазону', async () => {
+    const { createVisualSession } = require(modelPath);
+    const content = 'Пример\n\n```js\nconst example = 1;\n```';
+    const source = `${content}\n\nКонец\n`;
+    const session = await createVisualSession(source, [{ Title: 'Код', Content: content }]);
+    const card = session.content.content[0];
+    assert.equal(card.type, 'mdxFragment');
+    assert.equal(card.attrs.raw, content);
+    assert.equal(session.serialize(session.content), source);
+});
+
+test('ссылка на фрагмент хранит только documentId и открывается под актуальным названием', async () => {
+    const { createVisualSession } = require(modelPath);
+    const source = 'Вступление\n';
+    const fragment = { documentId: 'stable-id-1', Title: 'Первое название', Content: '**Первая версия**' };
+    const session = await createVisualSession(source, [fragment]);
+    const doc = structuredClone(session.content);
+    doc.content.push(session.createFragment(fragment.documentId));
+    const stored = 'Вступление\n\n{/* mdx-fragment:stable-id-1 */}\n';
+    assert.equal(session.serialize(doc), stored);
+    const updated = await createVisualSession(stored, [{ ...fragment, Title: 'Новое название', Content: 'Новый текст' }]);
+    assert.equal(updated.content.content[1].attrs.title, 'Новое название');
+    assert.equal(updated.serialize(updated.content), stored);
+    assert.equal(session.serialize(session.content), source);
+});
+
+test('маркер ссылки в ограждённом коде не становится карточкой', async () => {
+    const { createVisualSession } = require(modelPath);
+    const source = '```mdx\n{/* mdx-fragment:stable-id-1 */}\n```\n';
+    const session = await createVisualSession(source, [{ documentId: 'stable-id-1', Title: 'Фрагмент', Content: 'Текст' }]);
+    assert.equal(session.content.content[0].type, 'codeBlock');
+    assert.equal(session.serialize(session.content), source);
+});
+
+
+test('комментарии и карточку ссылки можно удалить, а выражения остаются защищены', async () => {
+    const { createVisualSession } = require(modelPath);
+    const input = 'До {/* inline */} текст <!-- html --> и {value}.\n\n{/* block */}\n\n<!-- html block -->\n\n{/* mdx-fragment:id-1 */}\n\nПосле\n';
+    const session = await createVisualSession(input, [{ documentId: 'id-1', Title: 'Фрагмент', Content: 'Текст' }]);
+    const doc = structuredClone(session.content);
+    const remove = node => { if (node.content) node.content = node.content.filter(child => !(child.type === 'mdxFragment' || (['mdxInline', 'mdxBlock'].includes(child.type) && child.attrs.label.startsWith('Комментарий')))).map(child => { remove(child); return child; }); };
+    remove(doc);
+    const result = session.serialize(doc);
+    assert.ok(!result.includes('inline') && !result.includes('html') && !result.includes('block') && !result.includes('mdx-fragment'));
+    assert.ok(result.includes('{value}'));
+    assert.equal(session.serialize(session.content), input);
+    const expressionRemoved = structuredClone(doc);
+    const paragraph = expressionRemoved.content.find(node => node.type === 'paragraph' && nodes(node).some(child => child.attrs?.label === 'Выражение MDX'));
+    paragraph.content = paragraph.content.filter(child => child.attrs?.label !== 'Выражение MDX');
+    assert.throws(() => session.serialize(expressionRemoved));
+});
+
+test('подмена содержимого или типа сохранённой карточки не разрешена', async () => {
+    const session = await open('До\n\n{/* comment */}\n\nПосле\n');
+    const doc = structuredClone(session.content);
+    const card = nodes(doc).find(node => node.attrs?.label === 'Комментарий MDX');
+    card.attrs.raw = '{danger()}';
+    assert.throws(() => session.serialize(doc));
+});
+
+test('компоненты без детей показывают исходные атрибуты и сохраняют MDX', async () => {
+    const input = '<Card enabled title="Текст" count={1 + 2} {...props} />\n\n<Empty value={foo}></Empty>\n';
+    const session = await open(input);
+    const [self, paired] = session.content.content;
+    assert.deepEqual(self.attrs.attributeRows, [
+        { name: 'enabled', value: 'true' }, { name: 'title', value: '"Текст"' },
+        { name: 'count', value: '{1 + 2}' }, { name: '...', value: '{...props}' },
+    ]);
+    assert.equal(paired.attrs.componentCard, true);
+    assert.deepEqual(paired.attrs.attributeRows, [{ name: 'value', value: '{foo}' }]);
+    assert.deepEqual(session.attributeRows('<Card other={bar} />'), [{ name: 'other', value: '{bar}' }]);
+    assert.equal(session.serialize(session.content), input);
+});

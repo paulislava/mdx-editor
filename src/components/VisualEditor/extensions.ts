@@ -25,6 +25,7 @@ const source = Extension.create({
                     'mdxComponent',
                     'mdxInlineComponent',
                     'mdxBlock',
+                    'mdxFragment',
                     'mdxInline',
                     'image',
                 ],
@@ -63,6 +64,27 @@ const headingAnnotation = Node.create({
     renderHTML: ({ node }) => ['span', { 'data-mdx-annotation': '', contenteditable: 'false' }, node.attrs.raw],
 });
 
+type AttributeRow = { name: string; value: string };
+
+function attributeTable(rows: AttributeRow[], inline: boolean): any[] | undefined {
+    if (!rows?.length) return undefined;
+    const table = inline ? 'span' : 'table';
+    const row = inline ? 'span' : 'tr';
+    const cell = inline ? 'span' : 'td';
+    const children = rows.map(({ name, value }) => [
+        row,
+        { 'data-mdx-attribute-row': '', ...(inline ? { role: 'row' } : {}) },
+        [cell, { 'data-mdx-attribute-name': '', ...(inline ? { role: 'cell' } : {}) }, name],
+        [cell, { 'data-mdx-attribute-value': '', ...(inline ? { role: 'cell' } : {}) }, value],
+    ]);
+
+    return [
+        table,
+        { 'data-mdx-attribute-table': '', ...(inline ? { role: 'table' } : {}) },
+        ...(inline ? children : [['tbody', ...children]]),
+    ];
+}
+
 function component(inline: boolean) {
     return Node.create({
         name: inline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -73,8 +95,11 @@ function component(inline: boolean) {
         isolating: true,
         addAttributes: () => ({
             name: { default: '', rendered: false },
+            displayLabel: { default: null, rendered: false },
             opening: { default: '', rendered: false },
             closing: { default: '', rendered: false },
+            componentCard: { default: false, rendered: false },
+            attributeRows: { default: [], rendered: false },
         }),
         addProseMirrorPlugins() {
             const nodeView: NodeViewConstructor = (node, view, getPos) => {
@@ -82,25 +107,85 @@ function component(inline: boolean) {
                 const dom = document.createElement(tag);
                 const button = document.createElement('button');
                 const contentDOM = document.createElement(tag);
+                const attributesDOM = document.createElement(tag);
+                attributesDOM.contentEditable = 'false';
                 dom.dataset.mdxComponent = '';
                 button.dataset.mdxComponentLabel = '';
                 button.type = 'button';
                 button.contentEditable = 'false';
                 button.style.cursor = 'pointer';
                 contentDOM.dataset.mdxComponentContent = '';
-                dom.append(button, contentDOM);
+                dom.append(button, contentDOM, attributesDOM);
                 let currentNode = node;
                 let expanded = true;
                 const render = () => {
                     const name = currentNode.attrs.name || '…';
+                    const description = currentNode.attrs.displayLabel;
+                    const label = description || `<${name}>`;
+                    const accessibleName = description || name;
                     const action = expanded ? 'Свернуть' : 'Развернуть';
-                    button.textContent = `<${name}> ${expanded ? '▾' : '▸'}`;
-                    button.setAttribute('aria-expanded', String(expanded));
-                    button.setAttribute('aria-label', `${action} ${name}`);
-                    button.title = `${action} ${name}`;
-                    contentDOM.hidden = !expanded;
+                    const card = currentNode.attrs.componentCard;
+
+                    if (card) dom.dataset.mdxComponentCard = '';
+                    else delete dom.dataset.mdxComponentCard;
+                    button.textContent = card ? label : `${label} ${expanded ? '▾' : '▸'}`;
+                    attributesDOM.replaceChildren();
+                    const rows = currentNode.attrs.attributeRows as AttributeRow[];
+
+                    if (card && rows?.length) {
+                        const table = document.createElement(inline ? 'span' : 'table');
+                        table.dataset.mdxAttributeTable = '';
+
+                        if (inline) table.setAttribute('role', 'table');
+                        const body = inline ? table : table.appendChild(document.createElement('tbody'));
+                        rows.forEach(({ name: key, value }) => {
+                            const row = document.createElement(inline ? 'span' : 'tr');
+                            row.dataset.mdxAttributeRow = '';
+
+                            if (inline) row.setAttribute('role', 'row');
+                            [key, value].forEach((text, index) => {
+                                const cell = document.createElement(inline ? 'span' : 'td');
+
+                                if (index) cell.dataset.mdxAttributeValue = '';
+                                else cell.dataset.mdxAttributeName = '';
+
+                                if (inline) cell.setAttribute('role', 'cell');
+                                cell.textContent = text;
+                                row.appendChild(cell);
+                            });
+                            body.appendChild(row);
+                        });
+                        attributesDOM.appendChild(table);
+                    }
+
+                    if (card) {
+                        button.removeAttribute('aria-expanded');
+                        button.setAttribute('aria-label', `Выбрать компонент ${accessibleName}`);
+                        button.title = `Выбрать компонент ${accessibleName}`;
+                    } else {
+                        button.setAttribute('aria-expanded', String(expanded));
+                        button.setAttribute('aria-label', `${action} ${accessibleName}`);
+                        button.title = `${action} ${accessibleName}`;
+                    }
+                    contentDOM.hidden = card || !expanded;
                 };
                 button.addEventListener('click', () => {
+                    if (currentNode.attrs.componentCard) {
+                        const pos = getPos();
+
+                        if (typeof pos === 'number') {
+                            view.dispatch(
+                                view.state.tr
+                                    .setSelection(NodeSelection.create(view.state.doc, pos))
+                                    .setMeta('skipTrailingNode', true)
+                                    .setMeta('addToHistory', false),
+                            );
+                        }
+                        view.focus();
+
+                        return;
+                    }
+
                     if (expanded) {
                         const pos = getPos();
                         const { selection, doc } = view.state;
@@ -141,6 +226,8 @@ function component(inline: boolean) {
                     },
                     stopEvent: (event) => button.contains(event.target as globalThis.Node),
                     ignoreMutation: (mutation) =>
+                        mutation.target === attributesDOM ||
+                        attributesDOM.contains(mutation.target) ||
                         mutation.target === button ||
                         button.contains(mutation.target) ||
                         (mutation.type === 'attributes' &&
@@ -157,7 +244,11 @@ function component(inline: boolean) {
             return [
                 tag,
                 { 'data-mdx-component': '' },
-                [tag, { 'data-mdx-component-label': '', contenteditable: 'false' }, `<${node.attrs.name || '…'}>`],
+                [
+                    tag,
+                    { 'data-mdx-component-label': '', contenteditable: 'false' },
+                    node.attrs.displayLabel || `<${node.attrs.name || '…'}>`,
+                ],
                 [tag, { 'data-mdx-component-content': '' }, 0],
             ];
         },
@@ -174,18 +265,46 @@ function opaque(inline: boolean) {
         addAttributes: () => ({
             raw: { default: '', rendered: false },
             label: { default: 'MDX', rendered: false },
+            displayLabel: { default: null, rendered: false },
+            componentCard: { default: false, rendered: false },
+            attributeRows: { default: [], rendered: false },
         }),
-        renderHTML: ({ node }) => [
-            inline ? 'span' : 'div',
-            {
-                'data-mdx-opaque': '',
-                contenteditable: 'false',
-                title: node.attrs.raw,
-            },
-            node.attrs.label,
-        ],
+        renderHTML: ({ node }) => {
+            const attrs = { 'data-mdx-opaque': '', contenteditable: 'false', title: node.attrs.raw };
+
+            if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
+            const table = attributeTable(node.attrs.attributeRows, inline);
+
+            return [
+                inline ? 'span' : 'div',
+                { ...attrs, 'data-mdx-component-card': '' },
+                [
+                    inline ? 'span' : 'div',
+                    { 'data-mdx-component-card-label': '' },
+                    node.attrs.displayLabel || node.attrs.label,
+                ],
+                ...(table ? [table] : []),
+            ];
+        },
     });
 }
+
+const fragment = Node.create({
+    name: 'mdxFragment',
+    group: 'block',
+    atom: true,
+    isolating: true,
+    addAttributes: () => ({
+        title: { default: '', rendered: false },
+        raw: { default: '', rendered: false },
+        fragmentId: { default: null, rendered: false },
+    }),
+    renderHTML: ({ node }) => [
+        'div',
+        { 'data-mdx-fragment': '', 'data-mdx-fragment-id': node.attrs.fragmentId, contenteditable: 'false' },
+        `Фрагмент: ${node.attrs.title}`,
+    ],
+});
 
 function imageSource(value: string): string | undefined {
     const address = value.trim();
@@ -285,6 +404,7 @@ export const visualExtensions: Extensions = [
     component(true),
     opaque(false),
     opaque(true),
+    fragment,
     image,
     table,
     tableRow,

@@ -1,4 +1,4 @@
-import React, { FC, memo, useCallback, useMemo, useRef, useState } from 'react';
+import React, { FC, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { keymap, type ViewUpdate } from '@codemirror/view';
 import { startCompletion, nextSnippetField } from '@codemirror/autocomplete';
 import PropTypes from 'prop-types';
@@ -10,6 +10,9 @@ import formatText, { formatMdx } from '../../utils/format';
 import completions from '../../utils/completions';
 import mdxLinter, { getMdxAutofixErrors } from '../../utils/mdxLinter';
 import { createAutoFixAdapter } from '../../utils/autoFixAdapter';
+import { componentAttributes } from '../../utils/componentManifest';
+import { createFragmentReference } from '../../utils/fragmentMarker';
+import { expandFragmentPreview } from '../../utils/fragmentPreview';
 import { highlightChanges, changesHoverTooltip, changesDataField } from '../../extensions';
 import { canonicalAutoFix, normalizeLineBreaks, useAutoFix } from '../../hooks/useAutoFix';
 import { CHILDREN_PROP, STYLE_TAG } from '../../constants';
@@ -64,11 +67,47 @@ const EditorInner: FC<EditorProps> = ({
     const [visualMode, setVisualMode] = useState<boolean>();
     const [visualError, setVisualError] = useState<string | null>(null);
     const [showFixDetails, setShowFixDetails] = useState(false);
+    const [fragmentInsertion, setFragmentInsertion] = useState<{ id: string }>();
+    const [preview, setPreview] = useState<{
+        input: string;
+        catalogue: Fragment[];
+        url: string;
+        result: Awaited<ReturnType<typeof expandFragmentPreview>>;
+    }>();
     const isVisual = visualModeEnabled && (visualMode ?? defaultVisualMode);
+    const visibleFragments = useMemo(
+        () => (isVisual ? fragments?.filter((fragment) => createFragmentReference(fragment.documentId)) : fragments),
+        [fragments, isVisual],
+    );
     const sourceValue = useMemo(
         () => (visualModeEnabled && value != null ? normalizeLineBreaks(value) : value ?? undefined),
         [value, visualModeEnabled],
     );
+    const fragmentHandled = useCallback(() => setFragmentInsertion(undefined), []);
+
+    useEffect(() => {
+        const input = value ?? '';
+
+        if (!previewUrl || !fragments?.length || !input.includes('mdx-fragment:')) return undefined;
+
+        let active = true;
+        expandFragmentPreview(input, fragments).then(
+            (result) => {
+                if (active) setPreview({ input, result, catalogue: fragments, url: previewUrl });
+            },
+            () => {
+                if (active) setPreview(undefined);
+            },
+        );
+
+        return () => {
+            active = false;
+        };
+    }, [value, fragments, previewUrl]);
+    const expansion =
+        preview?.input === value && preview?.catalogue === fragments && preview?.url === previewUrl
+            ? preview?.result
+            : undefined;
 
     const handleVisualError = useCallback((message: string) => {
         setVisualError(message);
@@ -105,6 +144,7 @@ const EditorInner: FC<EditorProps> = ({
         previewRef,
         adapter ? fixError : undefined,
         previewUrl,
+        expansion,
     );
     const hasMdxErrors = useMemo(
         () => !!adapter && getMdxAutofixErrors(value ?? '', renderErrors).length > 0,
@@ -123,11 +163,13 @@ const EditorInner: FC<EditorProps> = ({
         }[] = [];
 
         const tags = Object.keys(components).reduce<Record<string, TagSpec>>((prev, tagName) => {
+            const fields = componentAttributes(components[tagName]);
+
             return {
                 ...prev,
                 [tagName]: {
                     globalAttrs: false,
-                    attrs: components[tagName]
+                    attrs: fields
                         .filter((attr) => attr.name !== CHILDREN_PROP)
                         .reduce((prevAttrs, attr) => {
                             if (tagName === STYLE_TAG) {
@@ -138,11 +180,12 @@ const EditorInner: FC<EditorProps> = ({
                                 });
                             }
 
-                            const possibleValues = attr.type === 'boolean' ? [true, false] : attr.possibleValues;
+                            const possibleValues =
+                                attr.type === 'boolean' ? ['true', 'false'] : attr.possibleValues?.map(String);
 
                             return { ...prevAttrs, [attr.name]: possibleValues };
                         }, {}),
-                    children: components[tagName].some((attr) => attr.name === CHILDREN_PROP) ? undefined : [],
+                    children: fields.some((attr) => attr.name === CHILDREN_PROP) ? undefined : [],
                 },
             };
         }, {});
@@ -227,22 +270,49 @@ const EditorInner: FC<EditorProps> = ({
     );
 
     const onChooseFragment = useCallback(
-        (fragment: Fragment) => {
-            if (!ref.current?.view || isFixing || disabled) {
+        async (fragment: Fragment, linked: boolean) => {
+            if (isFixing || disabled) {
                 return;
             }
 
-            const { view } = ref.current;
+            const reference = linked ? createFragmentReference(fragment.documentId) : undefined;
 
+            if (isVisual) {
+                if (reference) setFragmentInsertion({ id: fragment.documentId });
+
+                return;
+            }
+
+            const view = ref.current?.view;
+
+            if (!view) return;
             const cursor = view.state.selection.main.head;
+            const original = view.state.doc;
+            let at = cursor;
+            let inserted = fragment.Content;
+
+            if (reference) {
+                const source = original.toString();
+                try {
+                    const { parseVisualMdx } = await import('@paulislava/mdx-editor-frontend/visual-parser');
+                    const target = parseVisualMdx(source).children?.find(
+                        (node) => node.position?.start.offset <= cursor && node.position?.end.offset >= cursor,
+                    );
+                    at = target?.position?.end.offset ?? original.lineAt(cursor).to;
+                } catch {
+                    at = source.length;
+                }
+
+                if (ref.current?.view !== view || view.state.doc !== original) return;
+                inserted = `${at > 0 ? '\n\n' : ''}${reference}${at < original.length ? '\n\n' : '\n'}`;
+            }
 
             const transaction = view.state.update({
                 changes: {
-                    from: cursor,
-                    insert: fragment.Content,
+                    from: at,
+                    insert: inserted,
                 },
-                // the next 2 lines will set the appropriate cursor position after inserting the new text.
-                selection: { anchor: cursor + fragment.Content.length },
+                selection: { anchor: at + inserted.length },
                 scrollIntoView: true,
             });
 
@@ -252,7 +322,7 @@ const EditorInner: FC<EditorProps> = ({
                 view.focus();
             }
         },
-        [isFixing, disabled],
+        [isFixing, disabled, isVisual],
     );
 
     const wrapSelection = useCallback(
@@ -510,11 +580,16 @@ const EditorInner: FC<EditorProps> = ({
                             {visualModeEnabled ? <ActionIcon name="format" /> : 'Форматировать'}
                         </S.BigActionButton>
                     </ActionTooltip>
-                    {!isVisual && <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />}
+                    <FragmentsPopupButton
+                        onChooseFragment={onChooseFragment}
+                        fragments={visibleFragments}
+                        allowCopy={!isVisual}
+                        disabled={isFixing || !!disabled}
+                    />
                     <PreviewPopupButton
                         keys={keys}
                         previewUrl={previewUrl}
-                        value={value}
+                        value={expansion?.source ?? value}
                         iframeRef={previewRef}
                         compact={visualModeEnabled}
                     />
@@ -575,6 +650,9 @@ const EditorInner: FC<EditorProps> = ({
                             renderHeadingSelect={renderHeadingSelect}
                             attributeLanguage={mdxLanguage}
                             components={components}
+                            fragments={fragments}
+                            fragmentInsertion={fragmentInsertion}
+                            onFragmentHandled={fragmentHandled}
                             renderErrors={renderErrors}
                         />
                     </div>

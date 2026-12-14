@@ -13,16 +13,33 @@ export const Fragment = styled.div`
     background: #eee;
     border-radius: 8px;
     overflow: hidden;
-    cursor: pointer;
     display: flex;
     flex-flow: column;
+`;
+
+export const FragmentAction = styled.button`
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: start;
+    cursor: pointer;
+
+    &:hover {
+        background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
+    }
+`;
+
+export const FragmentCopy = styled(FragmentAction)`
+    padding: 8px;
+    color: #242424;
 `;
 
 export const FragmentTitle = styled.h4`
     font-size: 18px;
     color: #242424;
 `;
-export const Description = styled.div`
+export const Description = styled.span`
+    display: block;
     margin-top: 8px;
     color: #242424;
     opacity: 0.75;
@@ -39,6 +56,7 @@ export const Block = styled.div`
     flex-flow: row;
 `;
 
-export const FragmentContent = styled.div`
+export const FragmentContent = styled.span`
+    display: block;
     padding: 8px;
 `;

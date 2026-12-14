@@ -8,8 +8,9 @@ import type { Extension } from '@codemirror/state';
 
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { ActionIcon } from '../Editor/ActionIcon';
-import type { EditorProps, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
+import type { EditorProps, Fragment, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
 import { CHILDREN_PROP } from '../../constants';
+import { componentAttributes, componentDescription } from '../../utils/componentManifest';
 import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
 
 import { createVisualSession } from './model';
@@ -37,6 +38,9 @@ type Props = {
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
+    fragments?: Fragment[];
+    fragmentInsertion?: { id: string };
+    onFragmentHandled?(): void;
     renderErrors: MdxRenderError[];
 };
 const extensions = [...visualExtensions, visualDiagnosticsExtension];
@@ -95,6 +99,17 @@ function componentOpening(node: ProseMirrorNode) {
     return undefined;
 }
 
+function removeCardLabel({ selection }: EditorState) {
+    if (!(selection instanceof NodeSelection)) return undefined;
+    const { node } = selection;
+
+    if (node.type.name === 'mdxFragment') return 'Удалить фрагмент';
+
+    if (['Комментарий MDX', 'Комментарий HTML'].includes(node.attrs.label)) return 'Удалить комментарий';
+
+    return undefined;
+}
+
 function selectedComponent({ selection }: EditorState) {
     let node = selection instanceof NodeSelection ? selection.node : undefined;
     let position = selection.from;
@@ -149,6 +164,7 @@ function VisualToolbar({
             code: current.isActive('code'),
             codeBlock: current.isActive('codeBlock'),
             hasComponent: Boolean(selectedComponent(current.state)),
+            removeCardLabel: removeCardLabel(current.state),
             protectedInline: includesMdxContent(current.state, false),
             protectedBlock: includesMdxContent(current.state, true),
             undo: current.can().undo(),
@@ -332,6 +348,19 @@ function VisualToolbar({
                         <ActionIcon name="attributes" />
                     </button>
                 </ActionTooltip>
+                {state.removeCardLabel && (
+                    <ActionTooltip text={state.removeCardLabel}>
+                        <button
+                            type="button"
+                            aria-label={state.removeCardLabel}
+                            disabled={readOnly}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => editor.chain().focus().deleteSelection().run()}
+                        >
+                            <ActionIcon name="remove" />
+                        </button>
+                    </ActionTooltip>
+                )}
                 {toggle(
                     'code',
                     'Строчный код',
@@ -445,6 +474,8 @@ function VisualDocument({
     components,
     sourceValue,
     renderErrors,
+    fragmentInsertion,
+    onFragmentHandled,
     onChange,
 }: {
     name: string;
@@ -456,6 +487,8 @@ function VisualDocument({
     components?: MdxComponents | null;
     sourceValue: string;
     renderErrors: MdxRenderError[];
+    fragmentInsertion?: { id: string };
+    onFragmentHandled?(): void;
     onChange(source: string): void;
 }) {
     const [error, setError] = useState<string | null>(null);
@@ -467,6 +500,11 @@ function VisualDocument({
                 .sort((a, b) => a.localeCompare(b)),
         [components],
     );
+    const componentLabels = useMemo(
+        () =>
+            Object.fromEntries(componentNames.map((name) => [name, componentDescription(components?.[name]) ?? name])),
+        [componentNames, components],
+    );
     const [attributeEdit, setAttributeEdit] = useState<{
         source: string;
         draft: AttributeDraft;
@@ -474,6 +512,7 @@ function VisualDocument({
         sourceId: number;
     }>();
     const lastContent = useRef<JSONContent>(session.content);
+    const handledFragment = useRef<typeof fragmentInsertion>();
     const editor = useEditor(
         {
             extensions,
@@ -503,7 +542,11 @@ function VisualDocument({
                     if (!html) return false;
                     const clipboard = new DOMParser().parseFromString(html, 'text/html');
 
-                    if (!clipboard.querySelector('[data-mdx-component], [data-mdx-opaque], [data-mdx-annotation]')) {
+                    if (
+                        !clipboard.querySelector(
+                            '[data-mdx-component], [data-mdx-opaque], [data-mdx-annotation], [data-mdx-fragment]',
+                        )
+                    ) {
                         return false;
                     }
                     event.preventDefault();
@@ -570,12 +613,55 @@ function VisualDocument({
         if (editor) setVisualDiagnostics(editor, diagnosticTargets);
     }, [editor, diagnosticTargets]);
 
+    useEffect(() => {
+        if (!editor || !fragmentInsertion || handledFragment.current === fragmentInsertion) return;
+        handledFragment.current = fragmentInsertion;
+        try {
+            if (!editor.isEditable) throw new Error('Закройте редактирование атрибутов перед вставкой фрагмента.');
+            const { state } = editor;
+            const { $to } = state.selection;
+            const fragment = state.schema.nodeFromJSON(session.createFragment(fragmentInsertion.id));
+            let from = $to.pos;
+            let to = from;
+            for (let { depth } = $to; depth > 0; depth -= 1) {
+                const container = $to.node(depth - 1);
+
+                if (container.type.name === 'doc' || container.type.name === 'mdxComponent') {
+                    const block = $to.node(depth);
+                    const replaceEmpty = block.type.name === 'paragraph' && !block.content.size;
+                    from = replaceEmpty ? $to.before(depth) : $to.after(depth);
+                    to = $to.after(depth);
+                    break;
+                }
+            }
+            const transaction = state.tr.replaceWith(from, to, fragment);
+
+            if (transaction.doc.nodeAt(from)?.attrs.sourceId !== fragment.attrs.sourceId) {
+                throw new Error('Здесь нельзя вставить фрагмент.');
+            }
+            transaction.setSelection(NodeSelection.create(transaction.doc, from));
+            session.serialize(transaction.doc.toJSON());
+            editor.view.dispatch(closeHistory(transaction));
+            editor.view.dispatch(
+                closeHistory(editor.state.tr).setMeta('skipTrailingNode', true).setMeta('addToHistory', false),
+            );
+            editor.view.focus();
+        } catch (failure) {
+            // The incoming request is consumed once, and the editor reports its validation failure.
+            // eslint-disable-next-line salute-rules/no-redundant-commit
+            setError(failure instanceof Error ? failure.message : 'Не удалось вставить фрагмент.');
+        } finally {
+            onFragmentHandled?.();
+        }
+    }, [editor, fragmentInsertion, onFragmentHandled, session]);
+
     const insertComponent = (componentName: string) => {
         if (!editor?.isEditable || !componentNames.includes(componentName)) return;
         const { state } = editor;
         const { $to } = state.selection;
-        const withChildren =
-            components?.[componentName]?.some((attribute) => attribute.name === CHILDREN_PROP) ?? false;
+        const withChildren = componentAttributes(components?.[componentName]).some(
+            (attribute) => attribute.name === CHILDREN_PROP,
+        );
         const blockType = state.schema.nodes[withChildren ? 'mdxComponent' : 'mdxBlock'];
         const emptyParagraph = $to.parent.type.name === 'paragraph' && !$to.parent.content.size && $to.depth > 0;
         const replaceEmptyParagraph =
@@ -613,7 +699,7 @@ function VisualDocument({
     };
 
     const openAttributes = async () => {
-        if (!editor || readOnly) return;
+        if (!editor?.isEditable || readOnly) return;
         const component = selectedComponent(editor.state);
 
         if (!component) return;
@@ -645,6 +731,7 @@ function VisualDocument({
             {pickerOpen && componentNames.length > 0 && !readOnly && !attributeEdit && (
                 <ComponentPicker
                     names={componentNames}
+                    labels={componentLabels}
                     onSelect={insertComponent}
                     onClose={() => {
                         setPickerOpen(false);
@@ -656,6 +743,8 @@ function VisualDocument({
                 <VisualAttributesEditor
                     draft={attributeEdit.draft}
                     language={attributeLanguage}
+                    attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
+                    componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
                     onClose={() => {
                         setAttributeEdit(undefined);
                         editor.commands.focus();
@@ -676,6 +765,7 @@ function VisualDocument({
                             const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
                                 ...node.attrs,
                                 [field]: opening,
+                                attributeRows: session.attributeRows(opening),
                             });
                             session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
                             editor.view.dispatch(closeHistory(transaction));
@@ -688,7 +778,30 @@ function VisualDocument({
             {error && (
                 <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
             )}
-            <EditorContent editor={editor} />
+            <EditorContent
+                editor={editor}
+                onClick={(event) => {
+                    if (!editor?.isEditable || !(event.target instanceof Element)) return;
+                    const attribute = event.target.closest(
+                        '[data-mdx-attribute-value], [data-mdx-component-card-label], [data-mdx-component-label]',
+                    );
+                    const card = attribute?.closest('[data-mdx-component-card]');
+
+                    if (!card) return;
+                    const at = editor.view.posAtDOM(card, 0);
+                    const position = [at, at - 1].find((pos) => pos >= 0 && editor.view.nodeDOM(pos) === card);
+
+                    if (position !== undefined) {
+                        editor.view.dispatch(
+                            editor.state.tr
+                                .setSelection(NodeSelection.create(editor.state.doc, position))
+                                .setMeta('skipTrailingNode', true)
+                                .setMeta('addToHistory', false),
+                        );
+                    }
+                    openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
+                }}
+            />
             {editor && diagnosticTargets.length > 0 && (
                 <S.Diagnostics>
                     <summary>Замечания предпросмотра ({diagnosticTargets.length})</summary>
@@ -731,19 +844,32 @@ export function VisualEditor({
     renderHeadingSelect,
     attributeLanguage,
     components,
+    fragments,
+    fragmentInsertion,
+    onFragmentHandled,
     renderErrors,
 }: Props) {
     const [loaded, setLoaded] = useState<{ source: string; session: Session } | null>(null);
     const lastEmitted = useRef<string | null>(null);
+    const loadedCatalogue = useRef<{ fragments?: Fragment[]; components?: MdxComponents | null }>();
 
     useEffect(() => {
-        if (value === lastEmitted.current) return undefined;
+        if (
+            value === lastEmitted.current &&
+            loadedCatalogue.current?.fragments === fragments &&
+            loadedCatalogue.current?.components === components
+        ) {
+            return undefined;
+        }
 
         let active = true;
         lastEmitted.current = null;
-        createVisualSession(value).then(
+        createVisualSession(value, fragments, components).then(
             (session) => {
-                if (active) setLoaded({ source: value, session });
+                if (active) {
+                    loadedCatalogue.current = { fragments, components };
+                    setLoaded({ source: value, session });
+                }
             },
             (error: unknown) => {
                 if (active) onImportError(error instanceof Error ? error.message : 'Не удалось разобрать MDX.');
@@ -753,7 +879,7 @@ export function VisualEditor({
         return () => {
             active = false;
         };
-    }, [value, onImportError]);
+    }, [value, onImportError, fragments, components]);
 
     const ready = loaded && (loaded.source === value || lastEmitted.current === value);
 
@@ -770,6 +896,8 @@ export function VisualEditor({
                     components={components}
                     sourceValue={value}
                     renderErrors={renderErrors}
+                    fragmentInsertion={fragmentInsertion}
+                    onFragmentHandled={onFragmentHandled}
                     onChange={(source) => {
                         if (source === (lastEmitted.current ?? loaded.source)) return;
                         lastEmitted.current = source;
