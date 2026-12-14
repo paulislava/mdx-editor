@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
 const { JSDOM } = require('jsdom');
@@ -21,6 +22,18 @@ for (const ext of ['.ts', '.tsx']) {
         }).outputText, filename);
     };
 }
+const loadJs = require.extensions['.js'];
+const prettierDirectory = path.resolve(__dirname, '../src/utils/prettier') + path.sep;
+require.extensions['.js'] = (module, filename) => {
+    if (!filename.startsWith(prettierDirectory)) return loadJs(module, filename);
+
+    // The shipped build converts these vendored ES modules to CommonJS.
+    const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS },
+    });
+
+    return module._compile(outputText, filename);
+};
 
 const React = require('react');
 const { createRoot } = require('react-dom/client');
