@@ -27,11 +27,11 @@ test('форма атрибутов меняет enum и checkbox и приме�
     try {
         await React.act(async () => { root.render(React.createElement(VisualAttributesEditor, { draft, attributeDefinitions: definitions, onApply: async (_source, opening) => { applied = opening; }, onClose() {} })); await new Promise(resolve => setTimeout(resolve, 30)); });
         await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-        const select = element.querySelector('select'); const checkbox = element.querySelector('input[type=checkbox]');
+        const select = element.querySelector('select'); const checkbox = element.querySelector('input[type=checkbox][aria-label="Флаг: Включено"]');
         assert.ok(select && checkbox); assert.match(element.textContent, /Вид/); assert.equal(select.value, '"one"'); assert.equal(select.options[2].textContent, 'Контурный'); assert.equal(checkbox.checked, false);
         await React.act(async () => { select.value = '"two"'; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })); checkbox.click(); await new Promise(resolve => setTimeout(resolve, 30)); });
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 30)); });
-        assert.equal(applied, '<Card kind={"two"} active={true} {...props} />');
+        assert.equal(applied, '<Card kind={"two"} active {...props} />');
     } finally { await React.act(async () => root.unmount()); element.remove(); }
 });
 
@@ -222,6 +222,44 @@ test('подсказки попапа используют компонент п
         })));
         assert.ok(container.querySelector('[data-tooltip="Применить атрибуты"] button'));
         assert.ok(container.querySelector('[data-tooltip="Удалить: enabled"] button'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('флажок любого именованного атрибута переключает JSX-флаг, false и значение поля', async () => {
+    const source = '<Card title="Пример" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (_source, opening) => { applied = opening; }, onClose() {},
+        })));
+        const checkbox = () => container.querySelector('.mdx-attribute-actions input[type="checkbox"]');
+        assert.ok(checkbox());
+        assert.equal(checkbox().checked, false);
+        await React.act(async () => checkbox().click());
+        assert.ok(checkbox().checked);
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card title />');
+        await React.act(async () => checkbox().click());
+        assert.equal(checkbox().closest('[data-mdx-flag]')?.getAttribute('data-mdx-flag'), 'false');
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card title={false} />');
+        const input = container.querySelector('input[aria-label="title"]');
+        assert.equal(input?.value, '');
+        await React.act(async () => {
+            Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, 'Новый');
+            input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        });
+        assert.equal(checkbox().checked, false);
+        assert.equal(checkbox().closest('[data-mdx-flag]')?.getAttribute('data-mdx-flag'), 'unset');
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card title={"Новый"} />');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

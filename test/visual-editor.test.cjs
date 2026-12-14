@@ -526,7 +526,7 @@ test('component card opens the popup with its boolean attribute', async () => {
         await act(async () => card.click());
         const dialog = document.querySelector('dialog[open]');
         assert.ok(dialog);
-        assert.equal(dialog.querySelector('button[role="checkbox"][aria-label="bold"]')?.getAttribute('aria-checked'), 'false');
+        assert.equal(dialog.querySelector('button[role="checkbox"][aria-label="Флаг: bold"]')?.getAttribute('aria-checked'), 'false');
         assert.deepEqual(changes, []);
     } finally {
         await act(async () => root.unmount());

@@ -259,6 +259,7 @@ export async function setAttributeField(
     opening: string,
     name: string,
     value: string | number | boolean | undefined,
+    asFlag = false,
 ): Promise<string> {
     if (!isAttributeName(name) || (typeof value === 'number' && !Number.isFinite(value))) {
         throw new Error('Недопустимое значение атрибута');
@@ -266,10 +267,14 @@ export async function setAttributeField(
     const attrs = await parseOpening(opening);
     const matches = attrs.filter((attr) => attr.type === 'mdxJsxAttribute' && attr.name === name);
 
-    if (matches.length > 1 || (matches.length && literal(matches[0]) === undefined)) {
+    if (matches.length > 1 || (!asFlag && matches.length && literal(matches[0]) === undefined)) {
         throw new Error('Измените выражение в исходном коде');
     }
-    const replacement = value === undefined ? '' : `${name}={${JSON.stringify(value)}}`;
+    let replacement = '';
+
+    if (value !== undefined) {
+        replacement = asFlag && value === true ? name : `${name}={${JSON.stringify(value)}}`;
+    }
 
     if (matches.length) {
         const start = matches[0].position?.start.offset;

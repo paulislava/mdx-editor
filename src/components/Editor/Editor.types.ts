@@ -108,6 +108,7 @@ export type AttributeCheckboxProps = {
     id?: string;
     label: string;
     checked: boolean;
+    indeterminate?: boolean;
     disabled?: boolean;
     onChange?(checked: boolean): void;
 };

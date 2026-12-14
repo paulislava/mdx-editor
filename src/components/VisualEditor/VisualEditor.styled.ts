@@ -49,7 +49,7 @@ export const Surface = styled.div`
         border-color: var(--mdx-accent);
     }
 
-    button:hover:not(:disabled):not([data-mdx-native-control] button),
+    button:hover:not(:disabled):not([data-mdx-native-control] button, [role='checkbox']),
     && [role='combobox']:hover:not([aria-disabled='true'], :disabled, [data-mdx-native-control] [role='combobox']) {
         background: var(--mdx-active);
         border-color: var(--mdx-accent);

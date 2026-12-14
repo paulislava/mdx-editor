@@ -49,7 +49,24 @@ const Draft = styled.div`
 
     .mdx-attribute-actions {
         display: flex;
+        align-items: center;
         gap: 4px;
+    }
+
+    .mdx-attribute-actions [data-mdx-flag] {
+        display: inline-grid;
+        place-items: center;
+        min-width: 24px;
+    }
+
+    .mdx-attribute-actions [data-mdx-flag='false'] [role='checkbox'] {
+        color: #fff;
+        background: ${({ theme }) => theme.colors?.danger600 || '#d02b20'};
+        border-color: ${({ theme }) => theme.colors?.danger600 || '#d02b20'};
+    }
+
+    .mdx-attribute-actions [data-mdx-flag='false'] input {
+        accent-color: ${({ theme }) => theme.colors?.danger600 || '#d02b20'};
     }
 
     label {
@@ -220,7 +237,7 @@ export function VisualAttributesEditor({
             active = false;
         };
     }, [value, attributeDefinitions]);
-    const setField = (name: string, next: string | number | boolean | undefined) => {
+    const setField = (name: string, next: string | number | boolean | undefined, asFlag = false) => {
         fieldQueue.current = fieldQueue.current.then(async () => {
             try {
                 setRawEdits((edits) => {
@@ -229,12 +246,20 @@ export function VisualAttributesEditor({
 
                     return nextEdits;
                 });
+                setJsonEdits((edits) => {
+                    const nextEdits = { ...edits };
+                    delete nextEdits[name];
+
+                    return nextEdits;
+                });
                 const { current } = valueRef;
-                const updated = await setAttributeField(current, name, next);
+                const updated = await setAttributeField(current, name, next, asFlag);
 
                 if (valueRef.current !== current) return;
                 valueRef.current = updated;
                 setValue(updated);
+
+                if (asFlag) setRawMode((currentFields) => currentFields.filter((field) => field !== name));
                 setError(undefined);
             } catch (failure) {
                 setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибут');
@@ -426,12 +451,20 @@ export function VisualAttributesEditor({
                         const label = field.description?.trim() || field.name;
                         const inferred = field.value === undefined ? undefined : typeof field.value;
                         const types = [field.type ?? inferred, ...(field.possibleTypes ?? [])];
-                        const isBoolean =
-                            types.includes('boolean') &&
-                            (!field.possibleValues?.length ||
-                                field.possibleValues.every(
-                                    (item) => typeof item === 'boolean' || item === 'true' || item === 'false',
-                                ));
+                        const flag =
+                            typeof field.value === 'boolean' &&
+                            !Object.prototype.hasOwnProperty.call(rawEdits, field.name) &&
+                            !Object.prototype.hasOwnProperty.call(jsonEdits, field.name)
+                                ? field.value
+                                : undefined;
+                        const flagLabel = `Флаг: ${label}`;
+                        const flagCheckbox = {
+                            label: flagLabel,
+                            checked: flag === true,
+                            indeterminate: flag === false,
+                            disabled: applying,
+                            onChange: () => setField(field.name, flag !== true, true),
+                        };
                         const options =
                             field.possibleValues?.filter((item) =>
                                 ['string', 'number', 'boolean'].includes(typeof item),
@@ -454,27 +487,9 @@ export function VisualAttributesEditor({
                                     onChange={(next) => setJsonEdits((edits) => ({ ...edits, [field.name]: next }))}
                                 />
                             );
-                        } else if (isBoolean) {
-                            const checkbox = {
-                                id: `${draftId}-${field.name}`,
-                                label,
-                                checked: field.value === true,
-                                disabled,
-                                onChange: (checked: boolean) => setField(field.name, checked),
-                            };
-                            control = controls?.checkbox ? (
-                                controls.checkbox(checkbox)
-                            ) : (
-                                <input
-                                    id={checkbox.id}
-                                    type="checkbox"
-                                    checked={checkbox.checked}
-                                    disabled={checkbox.disabled}
-                                    onChange={(event) => checkbox.onChange(event.currentTarget.checked)}
-                                />
-                            );
                         } else if (options.length) {
-                            const selected = field.value === undefined ? '' : JSON.stringify(field.value);
+                            const selected =
+                                flag !== undefined || field.value === undefined ? '' : JSON.stringify(field.value);
                             const choices = options.map((option) => ({
                                 value: JSON.stringify(option),
                                 label:
@@ -497,13 +512,18 @@ export function VisualAttributesEditor({
                                     onChange={(next) => setField(field.name, next ? JSON.parse(next) : undefined)}
                                 />
                             );
-                        } else if (types.includes('string') || types.includes('number')) {
+                        } else if (
+                            types.includes('string') ||
+                            types.includes('number') ||
+                            types.includes('boolean') ||
+                            (field.present && !field.complex)
+                        ) {
                             const numeric = types.includes('number') && !types.includes('string');
                             const input = {
                                 id: `${draftId}-${field.name}`,
                                 type: numeric ? ('number' as const) : ('text' as const),
                                 label,
-                                value: field.value === undefined ? '' : String(field.value),
+                                value: flag !== undefined || field.value === undefined ? '' : String(field.value),
                                 disabled,
                                 onChange: (text: string) => {
                                     if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
@@ -557,6 +577,24 @@ export function VisualAttributesEditor({
                                     </div>
                                 )}
                                 <div className="mdx-attribute-actions">
+                                    {isAttributeName(field.name) && (
+                                        <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
+                                            {controls?.checkbox ? (
+                                                controls.checkbox(flagCheckbox)
+                                            ) : (
+                                                <input
+                                                    type="checkbox"
+                                                    ref={(input) => {
+                                                        if (input) input.indeterminate = flagCheckbox.indeterminate;
+                                                    }}
+                                                    aria-label={flagLabel}
+                                                    checked={flagCheckbox.checked}
+                                                    disabled={applying}
+                                                    onChange={flagCheckbox.onChange}
+                                                />
+                                            )}
+                                        </span>
+                                    )}
                                     {control && !field.complex && (
                                         <Tooltip text={toggleLabel}>
                                             <button
