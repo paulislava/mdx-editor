@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { RefObject, useEffect, useMemo, useState } from 'react';
 import { Diagnostic, linter } from '@codemirror/lint';
 
-import { getCharNumber } from '../utils/charNumber';
+import type { MdxRenderError } from '../components/Editor/Editor.types';
 
 type Position = {
     _bufferIndex: number;
@@ -11,98 +11,111 @@ type Position = {
     offset: number;
 };
 
-export type MdxRenderError = {
-    column?: number;
-    file?: string;
-    message: string;
-    line?: number;
-    name?: string;
-    place?:
-        | Position
-        | {
-              start: Position;
-              end: Position;
-          };
-    reason?: string;
-    ruleId?: string;
-    source?: string;
-    url?: string;
-    type?: 'error' | 'warning' | 'hint';
+export type { MdxRenderError } from '../components/Editor/Editor.types';
+
+const isRenderError = (error: unknown): error is MdxRenderError =>
+    !!error && typeof error === 'object' && ('message' in error || 'reason' in error);
+
+const getDiagnosticStart = (place: MdxRenderError['place']): Position | undefined => {
+    if (!place || typeof place !== 'object') return undefined;
+    if ('start' in place) return place.start;
+    return place;
 };
 
-export const useMdxRenderLinter = (value: unknown) => {
+const getDiagnosticEnd = (place: MdxRenderError['place']): Position | undefined =>
+    place && typeof place === 'object' && 'end' in place ? place.end : undefined;
+
+const uniqueDiagnostics = (errors: MdxRenderError[]) => {
+    const byPosition = new Map<string, MdxRenderError>();
+    errors.forEach((error) => {
+        const place = error.place;
+        const start = getDiagnosticStart(place);
+        const end = getDiagnosticEnd(place);
+        const key = JSON.stringify([
+            error.type,
+            error.ruleId,
+            error.message || error.reason,
+            start?.line ?? error.line,
+            start?.column ?? error.column,
+            end?.line,
+            end?.column,
+        ]);
+        byPosition.set(key, error);
+    });
+    return [...byPosition.values()];
+};
+
+const matchesLegacyComponent = (error: MdxRenderError, source: string) => {
+    if (error.ruleId !== 'missing-component') return true;
+
+    const position = getDiagnosticStart(error.place);
+    const line = position?.line ?? error.line;
+    const column = position?.column ?? error.column;
+    if (!line || !column) return false;
+
+    const remainder = source.split('\n')[line - 1]?.slice(column - 1);
+    const component = remainder?.match(/^<([A-Z][\w.:-]*)(?=[\s/>])/u)?.[1];
+    return !!component && error.message?.includes(`"${component}"`);
+};
+
+export const useMdxRenderLinter = (
+    value: unknown,
+    previewRef: RefObject<HTMLIFrameElement>,
+    onFixError?: (error: MdxRenderError) => void,
+) => {
     const [renderErrors, setRenderErrors] = useState<MdxRenderError[]>([]);
 
     useEffect(() => {
         const handleMessage = (event: MessageEvent) => {
-            if (event.data?.mdxError !== undefined) {
+            if (event.source !== previewRef.current?.contentWindow) return;
+            if (Array.isArray(event.data?.mdxDiagnostics)) {
+                if (event.data.mdxSource === (value ?? '')) {
+                    setRenderErrors(uniqueDiagnostics(event.data.mdxDiagnostics.filter(isRenderError)));
+                }
+                return;
+            }
+            if (event.data?.mdxError === null) {
+                setRenderErrors([]);
+            } else if (typeof event.data?.mdxError === 'string') {
                 try {
-                    const parsedError = JSON.parse(event.data.mdxError);
-                    setRenderErrors((prev) => [...prev, parsedError]);
-                    console.log('MDX Render Error:', parsedError);
+                    const error: unknown = JSON.parse(event.data.mdxError);
+                    if (isRenderError(error) && matchesLegacyComponent(error, String(value ?? ''))) {
+                        setRenderErrors((prev) => uniqueDiagnostics([...prev, error]));
+                    }
                 } catch (error) {
                     console.error('Failed to parse MDX error:', error);
                 }
             }
         };
 
+        setRenderErrors([]);
         window.addEventListener('message', handleMessage);
 
-        return () => {
-            window.removeEventListener('message', handleMessage);
-        };
-    }, []);
-
-    useEffect(() => {
-        setRenderErrors([]);
-    }, [value]);
+        return () => window.removeEventListener('message', handleMessage);
+    }, [value, previewRef]);
 
     const renderLinter = useMemo(
         () =>
             linter((view) => {
-                const content = view.state.doc.toString();
+                const { doc } = view.state;
+                const positionToOffset = ({ line, column }: Pick<Position, 'line' | 'column'>) => {
+                    if (!Number.isInteger(line) || line < 1 || line > doc.lines || !Number.isInteger(column) || column < 1) {
+                        return undefined;
+                    }
+                    const { from, to } = doc.line(line);
+                    return Math.min(from + column - 1, to);
+                };
                 const diagnostics: Diagnostic[] = [];
 
                 renderErrors.forEach((renderError) => {
-                    let from = 0;
-                    let to = content.length;
-
-                    // Если есть информация о позиции ошибки
-                    if (renderError.place) {
-                        // Обработка разных форматов place
-                        if ('start' in renderError.place && 'end' in renderError.place) {
-                            // Формат с start и end
-                            from = Math.max(
-                                getCharNumber(
-                                    content,
-                                    renderError.place.start.line,
-                                    renderError.place.start.column + 1,
-                                ),
-                                0,
-                            );
-                            to = Math.min(
-                                getCharNumber(content, renderError.place.end.line, renderError.place.end.column + 1),
-                                content.length,
-                            );
-                        } else {
-                            // Простой формат Position
-                            const position = renderError.place as Position;
-                            from = Math.max(getCharNumber(content, position.line, position.column + 1), 0);
-
-                            // Для простой позиции отмечаем до конца строки
-                            const lines = content.split('\n');
-                            const errorLine = lines[position.line - 1] || '';
-                            to = Math.min(from + errorLine.length - position.column, content.length);
-                        }
-
-                        if (from > to) {
-                            from = 0;
-                            to = content.length;
-                        }
-                    } else {
-                        // Если place не указан, отмечаем весь контент
-                        console.warn('No position information for error, marking entire content');
-                    }
+                    const place = renderError.place;
+                    const position = getDiagnosticStart(place);
+                    const line = position?.line ?? renderError.line;
+                    const column = position?.column ?? renderError.column ?? 1;
+                    const start = line === undefined ? undefined : positionToOffset({ line, column });
+                    const from = start ?? 0;
+                    const end = getDiagnosticEnd(place);
+                    const to = start === undefined ? doc.length : Math.max(from, (end && positionToOffset(end)) ?? doc.line(line).to);
 
                     const message = renderError.message || renderError.reason;
 
@@ -137,17 +150,23 @@ export const useMdxRenderLinter = (value: unknown) => {
                         });
                     }
 
+                    // Добавляем действие "Исправить" если есть обработчик
+                    if (onFixError) {
+                        actions.push({
+                            name: '🔧 Исправить',
+                            apply: () => onFixError(renderError),
+                        });
+                    }
+
                     diagnostic.actions = actions;
 
                     diagnostics.push(diagnostic);
-
-                    console.log('MDX Render Diagnostic:', diagnostic);
                 });
 
                 return diagnostics;
             }),
-        [renderErrors],
+        [renderErrors, onFixError],
     );
 
-    return renderLinter;
+    return { renderLinter, renderErrors };
 };

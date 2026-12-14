@@ -1,8 +1,23 @@
-import styled, { css } from 'styled-components';
+import styled, { css, keyframes } from 'styled-components';
 import CodeMirrorCore from '@uiw/react-codemirror';
 
 export const Container = styled.div`
     font-size: 14px;
+
+    .cm-autofix-change {
+        background: rgba(255, 213, 79, 0.3);
+        border-bottom: 2px solid #ffd54f;
+    }
+
+    .cm-autofix-tooltip {
+        background: #1a1a1a;
+        color: #fff;
+        padding: 8px 12px;
+        border-radius: 6px;
+        font-size: 13px;
+        max-width: 320px;
+        line-height: 1.4;
+    }
 `;
 
 export const EditorContainer = styled.div`
@@ -24,6 +39,35 @@ export const CodeMirror = styled(CodeMirrorCore)`
     & .cm-activeLine {
         white-space: break-spaces;
     }
+`;
+
+const spin = keyframes`
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(360deg);
+    }
+`;
+
+export const Spinner = styled.div`
+    width: 32px;
+    height: 32px;
+    border: 3px solid rgba(84, 91, 98, 0.3);
+    border-top-color: #545b62;
+    border-radius: 50%;
+    animation: ${spin} 0.8s linear infinite;
+`;
+
+export const Loader = styled.div`
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.7);
+    z-index: 10;
 `;
 
 export const KeysText = styled.div`
@@ -63,7 +107,7 @@ export const ButtonsGroup = styled.div`
     gap: 8px;
 `;
 
-export const ActionButton = styled.div`
+export const ActionButton = styled.div<{ $disabled?: boolean }>`
     background: #545b62;
     color: #fff;
     text-align: center;
@@ -78,15 +122,36 @@ export const ActionButton = styled.div`
     display: flex;
     align-items: center;
     justify-content: center;
+
+    ${({ $disabled }) =>
+        $disabled &&
+        css`
+            opacity: 0.5;
+            cursor: not-allowed;
+            pointer-events: none;
+        `}
 `;
 
-export const BigActionButton = styled(ActionButton)<{ $open?: boolean }>`
+export const BigActionButton = styled(ActionButton)<{ $open?: boolean; $loading?: boolean; $disabled?: boolean; $hasErrors?: boolean }>`
     min-width: 100px;
+
+    ${({ $hasErrors }) =>
+        $hasErrors &&
+        css`
+            background: #18753c;
+        `}
 
     ${({ $open: $isOpen }) =>
         $isOpen &&
         css`
             background: #f5f5f5;
             color: #6c6c6c;
+        `}
+
+    ${({ $loading }) =>
+        $loading &&
+        css`
+            opacity: 0.7;
+            pointer-events: none;
         `}
 `;

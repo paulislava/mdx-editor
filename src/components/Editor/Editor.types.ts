@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 type Maybe<T> = T | null;
 
 interface EditorFieldProps {
@@ -28,6 +30,61 @@ export type Fragment = {
     };
 };
 
+export type MdxRenderError = {
+    column?: number;
+    file?: string;
+    message: string;
+    line?: number;
+    name?: string;
+    place?:
+        | {
+              _bufferIndex: number;
+              _index: number;
+              line: number;
+              column: number;
+              offset: number;
+          }
+        | {
+              start: {
+                  _bufferIndex: number;
+                  _index: number;
+                  line: number;
+                  column: number;
+                  offset: number;
+              };
+              end: {
+                  _bufferIndex: number;
+                  _index: number;
+                  line: number;
+                  column: number;
+                  offset: number;
+              };
+          };
+    reason?: string;
+    ruleId?: string;
+    source?: string;
+    url?: string;
+    type?: 'error' | 'warning' | 'hint';
+};
+
+export type FixChange = {
+    from: number;
+    to: number;
+    originalText: string;
+    fixedText: string;
+    explanation: string;
+};
+
+export type FixResult = {
+    fixedSource: string;
+    changes: FixChange[];
+};
+
+export type AutoFixAdapter = {
+    fix(source: string, errors?: MdxRenderError[]): Promise<FixResult>;
+    fixError(source: string, error: MdxRenderError): Promise<FixResult>;
+};
+
 export interface EditorProps extends EditorFieldProps {
     onChange(event: EditorOnChangeEvent): void;
     label?: string;
@@ -36,5 +93,9 @@ export interface EditorProps extends EditorFieldProps {
     fragments?: Fragment[];
     components?: Maybe<MdxComponents>;
     previewUrl?: string;
+    autoFixUrl?: string;
+    autoFixAdapter?: AutoFixAdapter;
+    onAutoFixError?: (error: Error) => void;
+    renderAutoFixError?: (message: string, dismiss: () => void) => ReactNode;
     keys?: string[];
 }

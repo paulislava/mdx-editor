@@ -1,4 +1,4 @@
-import React, { useState, FC, useRef, useEffect, useMemo } from 'react';
+import React, { useState, FC, RefObject, useEffect, useMemo } from 'react';
 
 import * as S from '../PreviewPopup/PreviewPopup.styled';
 import { useSetFalse, useSetTrue } from '../../hooks/booleans';
@@ -7,33 +7,32 @@ import { Popup } from '../Popup/Popup';
 
 type PreviewPopupButtonProps = {
     previewUrl: string;
+    iframeRef: RefObject<HTMLIFrameElement>;
     value?: string;
     keys?: string[];
 };
 
-export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, value, keys }) => {
+export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, iframeRef, value, keys }) => {
     const [isOpen, setIsOpen] = useState(false);
 
     const close = useSetFalse(setIsOpen);
     const open = useSetTrue(setIsOpen);
 
-    const ref = useRef<HTMLIFrameElement>(null);
-
     useEffect(() => {
-        ref.current?.contentWindow.postMessage({ mdx: value }, '*');
-
+        const sendSource = () => {
+            iframeRef.current?.contentWindow?.postMessage({ mdx: value ?? '', mdxDiagnostics: true }, '*');
+        };
         const handleMessage = (event: MessageEvent) => {
-            if (event.data?.mdxLoaded !== undefined) {
-                ref.current?.contentWindow.postMessage({ mdx: value }, '*');
+            if (event.source === iframeRef.current?.contentWindow && event.data?.mdxLoaded === true) {
+                sendSource();
             }
         };
 
         window.addEventListener('message', handleMessage);
+        sendSource();
 
-        return () => {
-            window.removeEventListener('message', handleMessage);
-        };
-    }, [value, ref]);
+        return () => window.removeEventListener('message', handleMessage);
+    }, [value, iframeRef]);
 
     const finalKeys = useMemo(() => ['preview', ...(keys || [])], [keys]);
 
@@ -48,7 +47,7 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, va
             </BigActionButton>
 
             <Popup isOpen={isOpen} onClose={close} title="Предпросмотр" keys={finalKeys} resizable>
-                <S.Container src={previewUrl} ref={ref} />
+                <S.Container src={previewUrl} ref={iframeRef} />
             </Popup>
         </>
     );

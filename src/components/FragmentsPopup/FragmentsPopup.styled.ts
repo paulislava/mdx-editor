@@ -20,9 +20,11 @@ export const Fragment = styled.div`
 
 export const FragmentTitle = styled.h4`
     font-size: 18px;
+    color: #242424;
 `;
 export const Description = styled.div`
     margin-top: 8px;
+    color: #242424;
     opacity: 0.75;
 `;
 

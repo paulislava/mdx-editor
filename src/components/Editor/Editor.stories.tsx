@@ -29,7 +29,7 @@ const Template: StoryFn<StoryProps> = ({ componentsUrl, components: rawComponent
     );
 
     useEffect(() => {
-        fetch(componentsUrl).then(async (res) => setComponents(await res.json()));
+        if (componentsUrl) fetch(componentsUrl).then(async (res) => setComponents(await res.json()));
     }, [componentsUrl]);
 
     return (
@@ -41,65 +41,12 @@ const Template: StoryFn<StoryProps> = ({ componentsUrl, components: rawComponent
 
 export const Default = Template.bind({});
 Default.args = {
-    previewUrl:
-        'https://paulislava.space/iframe.html?viewMode=story&id=example-mdx--default',
-    componentsUrl: 'https://paulislava.space/mdx-components.json',
+    components: { Badge: [{ name: 'tone', type: 'string', possibleValues: ['neutral', 'accent'] }] },
     fragments: [
         {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
-        },
-        {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
-        },
-        {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
-        },
-        {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
-        },
-        {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
-        },
-        {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
-        },
-        {
-            Title: 'test',
-            Content: 'asdasdasd',
-            Description: 'asfdsgsdg',
-            Preview: {
-                url: 'https://paulislava.space/misc/0.0.0/assets/common/b33920fb_humane_analyst.jpeg',
-            },
+            Title: 'Пример фрагмента',
+            Content: 'Повторно используемый текст MDX.',
+            Description: 'Образец содержимого фрагмента',
         },
     ],
 } as Partial<StoryProps>;

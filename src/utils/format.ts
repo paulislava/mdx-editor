@@ -29,12 +29,15 @@ function prefixStrings(text: string, prefix: string) {
         .join('\n');
 }
 
-async function formatHTML(html: string) {
-    let result: string = await prettier.format(html, {
+export function formatMdx(source: string): Promise<string> {
+    return prettier.format(source, {
         parser: 'mdx',
         plugins: [babelPlugin, estreePlugin, mdxPlugin],
     });
+}
 
+async function formatHTML(html: string) {
+    let result = await formatMdx(html);
     result = result.replace(/^-\s/gim, '* ');
 
     let tag;

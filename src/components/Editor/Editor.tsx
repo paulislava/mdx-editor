@@ -6,9 +6,12 @@ import { TagSpec, html, htmlLanguage } from '@codemirror/lang-html';
 import { cssLanguage } from '@codemirror/lang-css';
 import { ReactCodeMirrorRef } from '@uiw/react-codemirror';
 
-import formatText from '../../utils/format';
+import formatText, { formatMdx } from '../../utils/format';
 import completions from '../../utils/completions';
-import mdxLinter from '../../utils/mdxLinter';
+import mdxLinter, { getMdxAutofixErrors } from '../../utils/mdxLinter';
+import { createAutoFixAdapter } from '../../utils/autoFixAdapter';
+import { highlightChanges, changesHoverTooltip, changesDataField } from '../../extensions';
+import { useAutoFix } from '../../hooks/useAutoFix';
 import { CHILDREN_PROP, STYLE_TAG } from '../../constants';
 import { FragmentsPopupButton } from '../FragmentsPopup/FragmentsPopupButton';
 import { PreviewPopupButton } from '../PreviewPopup/PreviewPopupButton';
@@ -26,6 +29,10 @@ const EditorInner: FC<EditorProps> = ({
     fragments,
     components,
     previewUrl,
+    autoFixUrl,
+    autoFixAdapter: customAdapter,
+    onAutoFixError,
+    renderAutoFixError,
     keys,
 }) => {
     const onEditorChange = useCallback(
@@ -36,8 +43,29 @@ const EditorInner: FC<EditorProps> = ({
     );
 
     const ref = useRef<ReactCodeMirrorRef>(null);
+    const previewRef = useRef<HTMLIFrameElement>(null);
 
-    const renderLinter = useMdxRenderLinter(value);
+    const adapter = useMemo(() => {
+        if (customAdapter) return customAdapter;
+
+        if (autoFixUrl) return createAutoFixAdapter(autoFixUrl);
+
+        return null;
+    }, [customAdapter, autoFixUrl]);
+
+    const {
+        isFixing,
+        error: autoFixError,
+        dismissError,
+        fixAll,
+        fixError,
+    } = useAutoFix(adapter, value ?? '', onEditorChange, ref, onAutoFixError, disabled ?? false, formatMdx);
+
+    const { renderLinter, renderErrors } = useMdxRenderLinter(value, previewRef, adapter ? fixError : undefined);
+    const hasMdxErrors = useMemo(
+        () => !!adapter && getMdxAutofixErrors(value ?? '', renderErrors).length > 0,
+        [adapter, value, renderErrors],
+    );
 
     const [extraTags, nestedAttributes] = useMemo(() => {
         if (!components) {
@@ -79,15 +107,25 @@ const EditorInner: FC<EditorProps> = ({
     }, [components]);
 
     const formatHandler = useCallback(() => {
-        if (value) {
+        if (value && !isFixing && !disabled) {
             formatText(value).then(onEditorChange);
         }
-    }, [onEditorChange, value]);
+    }, [onEditorChange, value, isFixing, disabled]);
+
+    const autoFixHandler = useCallback(() => {
+        if (adapter && !isFixing && !disabled) {
+            const source = ref.current?.view?.state.doc.toString() ?? value ?? '';
+            fixAll(getMdxAutofixErrors(source, renderErrors));
+        }
+    }, [adapter, isFixing, disabled, fixAll, renderErrors, value]);
 
     const extensions = useMemo(
         () => [
-            mdxLinter,
+            mdxLinter(adapter ? fixError : undefined),
             renderLinter,
+            highlightChanges,
+            changesDataField,
+            changesHoverTooltip,
             html({
                 selfClosingTags: true,
                 extraTags,
@@ -123,40 +161,52 @@ const EditorInner: FC<EditorProps> = ({
                         return nextSnippetField(target);
                     },
                 },
+                {
+                    key: 'Ctrl-Shift-f',
+                    mac: 'Cmd-Shift-f',
+                    run: () => {
+                        autoFixHandler();
+
+                        return true;
+                    },
+                },
             ]),
         ],
-        [extraTags, formatHandler, nestedAttributes, renderLinter],
+        [adapter, fixError, extraTags, formatHandler, autoFixHandler, nestedAttributes, renderLinter],
     );
 
-    const onChooseFragment = useCallback((fragment: Fragment) => {
-        if (!ref.current) {
-            return;
-        }
+    const onChooseFragment = useCallback(
+        (fragment: Fragment) => {
+            if (!ref.current || isFixing || disabled) {
+                return;
+            }
 
-        const { view } = ref.current;
+            const { view } = ref.current;
 
-        const cursor = view.state.selection.main.head;
+            const cursor = view.state.selection.main.head;
 
-        const transaction = view.state.update({
-            changes: {
-                from: cursor,
-                insert: fragment.Content,
-            },
-            // the next 2 lines will set the appropriate cursor position after inserting the new text.
-            selection: { anchor: cursor + fragment.Content.length },
-            scrollIntoView: true,
-        });
+            const transaction = view.state.update({
+                changes: {
+                    from: cursor,
+                    insert: fragment.Content,
+                },
+                // the next 2 lines will set the appropriate cursor position after inserting the new text.
+                selection: { anchor: cursor + fragment.Content.length },
+                scrollIntoView: true,
+            });
 
-        if (transaction) {
-            view.dispatch(transaction);
+            if (transaction) {
+                view.dispatch(transaction);
 
-            view.focus();
-        }
-    }, []);
+                view.focus();
+            }
+        },
+        [isFixing, disabled],
+    );
 
     const wrapSelection = useCallback(
         (prefix: string, suffix: string) => {
-            if (!ref.current) {
+            if (!ref.current || isFixing || disabled) {
                 return;
             }
 
@@ -184,7 +234,7 @@ const EditorInner: FC<EditorProps> = ({
                 view.focus();
             }
         },
-        [ref],
+        [ref, isFixing, disabled],
     );
 
     const onClickBold = useCallback(() => wrapSelection('**', '**'), [wrapSelection]);
@@ -194,7 +244,7 @@ const EditorInner: FC<EditorProps> = ({
     const onClickUnderline = useCallback(() => wrapSelection('<u>', '</u>'), [wrapSelection]);
 
     const onClickLink = useCallback(() => {
-        if (!ref.current) {
+        if (!ref.current || isFixing || disabled) {
             return;
         }
 
@@ -230,7 +280,7 @@ const EditorInner: FC<EditorProps> = ({
 
             view.focus();
         }
-    }, [ref]);
+    }, [ref, isFixing, disabled]);
 
     return (
         <S.Container>
@@ -239,10 +289,11 @@ const EditorInner: FC<EditorProps> = ({
                 <S.KeysLabel>Сочетания клавиш:</S.KeysLabel>
                 <div>Control+Space (Cmd+K на macOS) — автодополнение тегов и атрибутов</div>
                 <div>Control+H (Cmd+H на macOS) — форматировать содержимое</div>
+                {adapter && <div>Control+Shift+F (Cmd+Shift+F на macOS) — автоисправление через GigaChat</div>}
             </S.KeysText>
             <S.Buttons>
                 <S.ButtonsGroup>
-                    <S.ActionButton onClick={onClickBold}>
+                    <S.ActionButton onClick={onClickBold} $disabled={isFixing}>
                         <svg
                             xmlns="http://www.w3.org/2000/svg"
                             viewBox="0 0 32 32"
@@ -255,7 +306,7 @@ const EditorInner: FC<EditorProps> = ({
                             <path d="M22.135 14.308A6.001 6.001 0 0 0 17.5 4.5H9A1.5 1.5 0 0 0 7.5 6v19A1.5 1.5 0 0 0 9 26.5h10a6.5 6.5 0 0 0 3.135-12.192M10.5 7.5h7a3 3 0 0 1 0 6h-7zm8.5 16h-8.5v-7H19a3.5 3.5 0 1 1 0 7" />
                         </svg>
                     </S.ActionButton>
-                    <S.ActionButton onClick={onClickItalic}>
+                    <S.ActionButton onClick={onClickItalic} $disabled={isFixing}>
                         <svg
                             xmlns="http://www.w3.org/2000/svg"
                             viewBox="0 0 32 32"
@@ -268,7 +319,7 @@ const EditorInner: FC<EditorProps> = ({
                             <path d="M25.5 7A1.5 1.5 0 0 1 24 8.5h-3.919l-5 15H18a1.5 1.5 0 1 1 0 3H8a1.5 1.5 0 1 1 0-3h3.919l5-15H14a1.5 1.5 0 0 1 0-3h10A1.5 1.5 0 0 1 25.5 7" />
                         </svg>
                     </S.ActionButton>
-                    <S.ActionButton onClick={onClickUnderline}>
+                    <S.ActionButton onClick={onClickUnderline} $disabled={isFixing}>
                         <svg
                             xmlns="http://www.w3.org/2000/svg"
                             viewBox="0 0 32 32"
@@ -281,7 +332,7 @@ const EditorInner: FC<EditorProps> = ({
                             <path d="M25.5 28a1.5 1.5 0 0 1-1.5 1.5H8a1.5 1.5 0 1 1 0-3h16a1.5 1.5 0 0 1 1.5 1.5M16 24.5a8.51 8.51 0 0 0 8.5-8.5V7a1.5 1.5 0 1 0-3 0v9a5.5 5.5 0 0 1-11 0V7a1.5 1.5 0 1 0-3 0v9a8.51 8.51 0 0 0 8.5 8.5" />
                         </svg>
                     </S.ActionButton>
-                    <S.ActionButton onClick={onClickLink}>
+                    <S.ActionButton onClick={onClickLink} $disabled={isFixing}>
                         <svg
                             xmlns="http://www.w3.org/2000/svg"
                             viewBox="0 0 32 32"
@@ -296,20 +347,42 @@ const EditorInner: FC<EditorProps> = ({
                     </S.ActionButton>
                 </S.ButtonsGroup>
                 <S.ButtonsGroup>
-                    <S.BigActionButton onClick={formatHandler}>Форматировать</S.BigActionButton>
+                    {adapter && (
+                        <S.BigActionButton
+                            as="button"
+                            type="button"
+                            disabled={isFixing || !!disabled}
+                            onClick={autoFixHandler}
+                            $hasErrors={hasMdxErrors}
+                            $loading={isFixing}
+                            $disabled={isFixing || !!disabled}
+                        >
+                            {isFixing ? 'Исправление…' : 'Исправить'}
+                        </S.BigActionButton>
+                    )}
+                    <S.BigActionButton onClick={formatHandler} $disabled={isFixing}>
+                        Форматировать
+                    </S.BigActionButton>
                     <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />
-                    <PreviewPopupButton keys={keys} previewUrl={previewUrl} value={value} />
+                    <PreviewPopupButton keys={keys} previewUrl={previewUrl} value={value} iframeRef={previewRef} />
                 </S.ButtonsGroup>
             </S.Buttons>
 
+            {autoFixError &&
+                (renderAutoFixError ? renderAutoFixError(autoFixError, dismissError) : <div role="alert">{autoFixError}</div>)}
             <S.EditorContainer>
                 <S.CodeMirror
                     ref={ref}
                     onChange={onEditorChange}
                     value={value ?? undefined}
-                    readOnly={disabled ?? false}
+                    readOnly={(disabled ?? false) || isFixing}
                     extensions={extensions}
                 />
+                {isFixing && (
+                    <S.Loader>
+                        <S.Spinner />
+                    </S.Loader>
+                )}
             </S.EditorContainer>
         </S.Container>
     );
