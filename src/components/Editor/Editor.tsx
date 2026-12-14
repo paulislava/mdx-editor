@@ -1,5 +1,5 @@
-import React, { FC, memo, useCallback, useMemo, useRef } from 'react';
-import { keymap } from '@codemirror/view';
+import React, { FC, memo, useCallback, useMemo, useRef, useState } from 'react';
+import { keymap, type ViewUpdate } from '@codemirror/view';
 import { startCompletion, nextSnippetField } from '@codemirror/autocomplete';
 import PropTypes from 'prop-types';
 import { TagSpec, html, htmlLanguage } from '@codemirror/lang-html';
@@ -11,11 +11,12 @@ import completions from '../../utils/completions';
 import mdxLinter, { getMdxAutofixErrors } from '../../utils/mdxLinter';
 import { createAutoFixAdapter } from '../../utils/autoFixAdapter';
 import { highlightChanges, changesHoverTooltip, changesDataField } from '../../extensions';
-import { useAutoFix } from '../../hooks/useAutoFix';
+import { canonicalAutoFix, normalizeLineBreaks, useAutoFix } from '../../hooks/useAutoFix';
 import { CHILDREN_PROP, STYLE_TAG } from '../../constants';
 import { FragmentsPopupButton } from '../FragmentsPopup/FragmentsPopupButton';
 import { PreviewPopupButton } from '../PreviewPopup/PreviewPopupButton';
 import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
+import { VisualEditor } from '../VisualEditor/VisualEditor';
 
 import * as S from './Editor.styled';
 import { EditorProps, Fragment } from './Editor.types';
@@ -33,6 +34,8 @@ const EditorInner: FC<EditorProps> = ({
     autoFixAdapter: customAdapter,
     onAutoFixError,
     renderAutoFixError,
+    visualModeEnabled = false,
+    visualLabelId,
     keys,
 }) => {
     const onEditorChange = useCallback(
@@ -41,9 +44,29 @@ const EditorInner: FC<EditorProps> = ({
         },
         [onChange, name],
     );
+    const onSourceChange = useCallback(
+        (source: string, update: ViewUpdate) => {
+            if (update.transactions.some((transaction) => transaction.annotation(canonicalAutoFix))) return;
+            onEditorChange(source);
+        },
+        [onEditorChange],
+    );
 
     const ref = useRef<ReactCodeMirrorRef>(null);
     const previewRef = useRef<HTMLIFrameElement>(null);
+    const [visualMode, setVisualMode] = useState(false);
+    const [visualError, setVisualError] = useState<string | null>(null);
+    const [showFixDetails, setShowFixDetails] = useState(false);
+    const isVisual = visualModeEnabled && visualMode;
+    const sourceValue = useMemo(
+        () => (visualModeEnabled && value != null ? normalizeLineBreaks(value) : value ?? undefined),
+        [value, visualModeEnabled],
+    );
+
+    const handleVisualError = useCallback((message: string) => {
+        setVisualError(message);
+        setVisualMode(false);
+    }, []);
 
     const adapter = useMemo(() => {
         if (customAdapter) return customAdapter;
@@ -59,7 +82,16 @@ const EditorInner: FC<EditorProps> = ({
         dismissError,
         fixAll,
         fixError,
-    } = useAutoFix(adapter, value ?? '', onEditorChange, ref, onAutoFixError, disabled ?? false, formatMdx);
+    } = useAutoFix(
+        adapter,
+        value ?? '',
+        onEditorChange,
+        ref,
+        onAutoFixError,
+        disabled ?? false,
+        visualModeEnabled ? undefined : formatMdx,
+        visualModeEnabled,
+    );
 
     const { renderLinter, renderErrors } = useMdxRenderLinter(value, previewRef, adapter ? fixError : undefined);
     const hasMdxErrors = useMemo(
@@ -115,7 +147,10 @@ const EditorInner: FC<EditorProps> = ({
     const autoFixHandler = useCallback(() => {
         if (adapter && !isFixing && !disabled) {
             const source = ref.current?.view?.state.doc.toString() ?? value ?? '';
-            fixAll(getMdxAutofixErrors(source, renderErrors));
+            setShowFixDetails(false);
+            fixAll(getMdxAutofixErrors(source, renderErrors)).then((applied) => {
+                if (applied) setShowFixDetails(true);
+            });
         }
     }, [adapter, isFixing, disabled, fixAll, renderErrors, value]);
 
@@ -177,7 +212,7 @@ const EditorInner: FC<EditorProps> = ({
 
     const onChooseFragment = useCallback(
         (fragment: Fragment) => {
-            if (!ref.current || isFixing || disabled) {
+            if (!ref.current?.view || isFixing || disabled) {
                 return;
             }
 
@@ -285,68 +320,87 @@ const EditorInner: FC<EditorProps> = ({
     return (
         <S.Container>
             <S.Label htmlFor={name}>{label}</S.Label>
-            <S.KeysText>
-                <S.KeysLabel>Сочетания клавиш:</S.KeysLabel>
-                <div>Control+Space (Cmd+K на macOS) — автодополнение тегов и атрибутов</div>
-                <div>Control+H (Cmd+H на macOS) — форматировать содержимое</div>
-                {adapter && <div>Control+Shift+F (Cmd+Shift+F на macOS) — автоисправление через GigaChat</div>}
-            </S.KeysText>
+            {!isVisual && (
+                <S.KeysText>
+                    <S.KeysLabel>Сочетания клавиш:</S.KeysLabel>
+                    <div>Control+Space (Cmd+K на macOS) — автодополнение тегов и атрибутов</div>
+                    <div>Control+H (Cmd+H на macOS) — форматировать содержимое</div>
+                    {adapter && <div>Control+Shift+F (Cmd+Shift+F на macOS) — автоисправление через GigaChat</div>}
+                </S.KeysText>
+            )}
             <S.Buttons>
+                {!isVisual && (
+                    <S.ButtonsGroup>
+                        <S.ActionButton onClick={onClickBold} $disabled={isFixing}>
+                            <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 32 32"
+                                width="16"
+                                height="16"
+                                fill="currentColor"
+                                aria-hidden="true"
+                                focusable="false"
+                            >
+                                <path d="M22.135 14.308A6.001 6.001 0 0 0 17.5 4.5H9A1.5 1.5 0 0 0 7.5 6v19A1.5 1.5 0 0 0 9 26.5h10a6.5 6.5 0 0 0 3.135-12.192M10.5 7.5h7a3 3 0 0 1 0 6h-7zm8.5 16h-8.5v-7H19a3.5 3.5 0 1 1 0 7" />
+                            </svg>
+                        </S.ActionButton>
+                        <S.ActionButton onClick={onClickItalic} $disabled={isFixing}>
+                            <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 32 32"
+                                width="16"
+                                height="16"
+                                fill="currentColor"
+                                aria-hidden="true"
+                                focusable="false"
+                            >
+                                <path d="M25.5 7A1.5 1.5 0 0 1 24 8.5h-3.919l-5 15H18a1.5 1.5 0 1 1 0 3H8a1.5 1.5 0 1 1 0-3h3.919l5-15H14a1.5 1.5 0 0 1 0-3h10A1.5 1.5 0 0 1 25.5 7" />
+                            </svg>
+                        </S.ActionButton>
+                        <S.ActionButton onClick={onClickUnderline} $disabled={isFixing}>
+                            <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 32 32"
+                                width="16"
+                                height="16"
+                                fill="currentColor"
+                                aria-hidden="true"
+                                focusable="false"
+                            >
+                                <path d="M25.5 28a1.5 1.5 0 0 1-1.5 1.5H8a1.5 1.5 0 1 1 0-3h16a1.5 1.5 0 0 1 1.5 1.5M16 24.5a8.51 8.51 0 0 0 8.5-8.5V7a1.5 1.5 0 1 0-3 0v9a5.5 5.5 0 0 1-11 0V7a1.5 1.5 0 1 0-3 0v9a8.51 8.51 0 0 0 8.5 8.5" />
+                            </svg>
+                        </S.ActionButton>
+                        <S.ActionButton onClick={onClickLink} $disabled={isFixing}>
+                            <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 32 32"
+                                width="16"
+                                height="16"
+                                fill="currentColor"
+                                aria-hidden="true"
+                                focusable="false"
+                            >
+                                <path d="M17.046 23.441a1.5 1.5 0 0 1 0 2.125l-.742.743a7.502 7.502 0 1 1-10.61-10.61l3.015-3.014A7.5 7.5 0 0 1 19 12.375a1.506 1.506 0 0 1-2 2.25 4.5 4.5 0 0 0-6.171.184l-3.013 3.01a4.5 4.5 0 0 0 6.365 6.365l.743-.743a1.5 1.5 0 0 1 2.122 0m9.26-17.75a7.51 7.51 0 0 0-10.61 0l-.742.743a1.503 1.503 0 1 0 2.125 2.125l.742-.743a4.5 4.5 0 0 1 6.365 6.365l-3.014 3.015a4.5 4.5 0 0 1-6.172.179 1.506 1.506 0 1 0-2 2.25 7.5 7.5 0 0 0 10.288-.304l3.014-3.014a7.51 7.51 0 0 0 .004-10.613z" />
+                            </svg>
+                        </S.ActionButton>
+                    </S.ButtonsGroup>
+                )}
                 <S.ButtonsGroup>
-                    <S.ActionButton onClick={onClickBold} $disabled={isFixing}>
-                        <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            viewBox="0 0 32 32"
-                            width="16"
-                            height="16"
-                            fill="currentColor"
-                            aria-hidden="true"
-                            focusable="false"
-                        >
-                            <path d="M22.135 14.308A6.001 6.001 0 0 0 17.5 4.5H9A1.5 1.5 0 0 0 7.5 6v19A1.5 1.5 0 0 0 9 26.5h10a6.5 6.5 0 0 0 3.135-12.192M10.5 7.5h7a3 3 0 0 1 0 6h-7zm8.5 16h-8.5v-7H19a3.5 3.5 0 1 1 0 7" />
-                        </svg>
-                    </S.ActionButton>
-                    <S.ActionButton onClick={onClickItalic} $disabled={isFixing}>
-                        <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            viewBox="0 0 32 32"
-                            width="16"
-                            height="16"
-                            fill="currentColor"
-                            aria-hidden="true"
-                            focusable="false"
-                        >
-                            <path d="M25.5 7A1.5 1.5 0 0 1 24 8.5h-3.919l-5 15H18a1.5 1.5 0 1 1 0 3H8a1.5 1.5 0 1 1 0-3h3.919l5-15H14a1.5 1.5 0 0 1 0-3h10A1.5 1.5 0 0 1 25.5 7" />
-                        </svg>
-                    </S.ActionButton>
-                    <S.ActionButton onClick={onClickUnderline} $disabled={isFixing}>
-                        <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            viewBox="0 0 32 32"
-                            width="16"
-                            height="16"
-                            fill="currentColor"
-                            aria-hidden="true"
-                            focusable="false"
-                        >
-                            <path d="M25.5 28a1.5 1.5 0 0 1-1.5 1.5H8a1.5 1.5 0 1 1 0-3h16a1.5 1.5 0 0 1 1.5 1.5M16 24.5a8.51 8.51 0 0 0 8.5-8.5V7a1.5 1.5 0 1 0-3 0v9a5.5 5.5 0 0 1-11 0V7a1.5 1.5 0 1 0-3 0v9a8.51 8.51 0 0 0 8.5 8.5" />
-                        </svg>
-                    </S.ActionButton>
-                    <S.ActionButton onClick={onClickLink} $disabled={isFixing}>
-                        <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            viewBox="0 0 32 32"
-                            width="16"
-                            height="16"
-                            fill="currentColor"
-                            aria-hidden="true"
-                            focusable="false"
-                        >
-                            <path d="M17.046 23.441a1.5 1.5 0 0 1 0 2.125l-.742.743a7.502 7.502 0 1 1-10.61-10.61l3.015-3.014A7.5 7.5 0 0 1 19 12.375a1.506 1.506 0 0 1-2 2.25 4.5 4.5 0 0 0-6.171.184l-3.013 3.01a4.5 4.5 0 0 0 6.365 6.365l.743-.743a1.5 1.5 0 0 1 2.122 0m9.26-17.75a7.51 7.51 0 0 0-10.61 0l-.742.743a1.503 1.503 0 1 0 2.125 2.125l.742-.743a4.5 4.5 0 0 1 6.365 6.365l-3.014 3.015a4.5 4.5 0 0 1-6.172.179 1.506 1.506 0 1 0-2 2.25 7.5 7.5 0 0 0 10.288-.304l3.014-3.014a7.51 7.51 0 0 0 .004-10.613z" />
-                        </svg>
-                    </S.ActionButton>
-                </S.ButtonsGroup>
-                <S.ButtonsGroup>
+                    {visualModeEnabled && (
+                        <S.ModeToggle>
+                            <input
+                                type="checkbox"
+                                role="switch"
+                                checked={isVisual}
+                                disabled={isFixing}
+                                onChange={(event) => {
+                                    setVisualError(null);
+                                    setVisualMode(event.target.checked);
+                                }}
+                            />
+                            Визуальный режим
+                        </S.ModeToggle>
+                    )}
                     {adapter && (
                         <S.BigActionButton
                             as="button"
@@ -363,21 +417,60 @@ const EditorInner: FC<EditorProps> = ({
                     <S.BigActionButton onClick={formatHandler} $disabled={isFixing}>
                         Форматировать
                     </S.BigActionButton>
-                    <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />
+                    {!isVisual && <FragmentsPopupButton onChooseFragment={onChooseFragment} fragments={fragments} />}
                     <PreviewPopupButton keys={keys} previewUrl={previewUrl} value={value} iframeRef={previewRef} />
                 </S.ButtonsGroup>
             </S.Buttons>
 
             {autoFixError &&
-                (renderAutoFixError ? renderAutoFixError(autoFixError, dismissError) : <div role="alert">{autoFixError}</div>)}
+                (renderAutoFixError ? (
+                    renderAutoFixError(autoFixError, dismissError)
+                ) : (
+                    <div role="alert">{autoFixError}</div>
+                ))}
+            {visualError && <p role="alert">Не удалось открыть визуальный режим. {visualError}</p>}
             <S.EditorContainer>
-                <S.CodeMirror
-                    ref={ref}
-                    onChange={onEditorChange}
-                    value={value ?? undefined}
-                    readOnly={(disabled ?? false) || isFixing}
-                    extensions={extensions}
-                />
+                <div hidden={isVisual}>
+                    <S.CodeMirror
+                        ref={ref}
+                        onChange={onSourceChange}
+                        value={sourceValue}
+                        readOnly={(disabled ?? false) || isFixing || isVisual}
+                        extensions={extensions}
+                    />
+                </div>
+                {isVisual && (
+                    <div
+                        onKeyDown={(event) => {
+                            if (
+                                adapter &&
+                                event.shiftKey &&
+                                (event.ctrlKey || event.metaKey) &&
+                                event.key.toLowerCase() === 'f'
+                            ) {
+                                event.preventDefault();
+                                autoFixHandler();
+                            }
+                        }}
+                    >
+                        {showFixDetails && (
+                            <button type="button" onClick={() => setVisualMode(false)}>
+                                Посмотреть правки в коде
+                            </button>
+                        )}
+                        <VisualEditor
+                            name={name}
+                            labelId={visualLabelId}
+                            value={value ?? ''}
+                            onChange={(source) => {
+                                setShowFixDetails(false);
+                                onEditorChange(source);
+                            }}
+                            readOnly={!!disabled || isFixing}
+                            onImportError={handleVisualError}
+                        />
+                    </div>
+                )}
                 {isFixing && (
                     <S.Loader>
                         <S.Spinner />

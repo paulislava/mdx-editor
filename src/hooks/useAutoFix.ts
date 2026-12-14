@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import type { ReactCodeMirrorRef } from '@uiw/react-codemirror';
+import { Annotation, Text } from '@codemirror/state';
 
 import type { AutoFixAdapter, FixResult, MdxRenderError, FixChange } from '../components/Editor/Editor.types';
 import { setChangesEffect } from '../extensions/highlightChanges';
@@ -10,9 +11,12 @@ type UseAutoFixReturn = {
     isFixing: boolean;
     error: string | null;
     dismissError: () => void;
-    fixAll: (errors?: MdxRenderError[]) => Promise<void>;
+    fixAll: (errors?: MdxRenderError[]) => Promise<boolean | undefined>;
     fixError: (error: MdxRenderError) => Promise<void>;
 };
+
+export const canonicalAutoFix = Annotation.define<boolean>();
+export const normalizeLineBreaks = (source: string) => source.replace(/\r\n?/g, '\n');
 
 // Диапазон вычисляется по фактическому результату, а не по координатам модели.
 function changedRange(source: string, result: FixResult): FixChange[] {
@@ -87,6 +91,7 @@ export function useAutoFix(
     onError?: (error: Error) => void,
     disabled = false,
     formatFixedSource?: (source: string) => Promise<string>,
+    preserveLineEndings = false,
 ): UseAutoFixReturn {
     const [isFixing, setIsFixing] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -101,13 +106,18 @@ export function useAutoFix(
             if (pending.current || disabledRef.current) return;
             const formSnapshot = latestValue.current;
             const initialView = viewRef.current?.view;
-            const source = initialView ? initialView.state.doc.toString() : formSnapshot;
+            const editorSnapshot = initialView?.state.doc.toString();
+            const source =
+                preserveLineEndings && editorSnapshot === normalizeLineBreaks(formSnapshot)
+                    ? formSnapshot
+                    : editorSnapshot ?? formSnapshot;
             pending.current = true;
             setIsFixing(true);
             setError(null);
             try {
                 const result = validateFixResult(await operation(source));
-                let fixedSource = result.fixedSource;
+                let { fixedSource } = result;
+
                 if (formatFixedSource && fixedSource !== source) {
                     try {
                         fixedSource = await formatFixedSource(fixedSource);
@@ -122,7 +132,7 @@ export function useAutoFix(
                 if (
                     latestValue.current !== formSnapshot ||
                     view !== initialView ||
-                    (view && view.state.doc.toString() !== source)
+                    (view && view.state.doc.toString() !== editorSnapshot)
                 ) {
                     throw new Error('Текст изменился во время автоисправления. Повторите попытку.');
                 }
@@ -131,13 +141,27 @@ export function useAutoFix(
                 const changes = changedRange(source, { ...result, fixedSource });
 
                 if (view) {
+                    const normalized = normalizeLineBreaks(fixedSource);
+                    const keepCanonical = preserveLineEndings && normalized !== fixedSource;
+                    const ranges = keepCanonical
+                        ? changes.map((change) => ({
+                              ...change,
+                              from: normalizeLineBreaks(fixedSource.slice(0, change.from)).length,
+                              to: normalizeLineBreaks(fixedSource.slice(0, change.to)).length,
+                          }))
+                        : changes;
                     view.dispatch({
-                        changes: { from: 0, to: source.length, insert: fixedSource },
-                        effects: [setChangesEffect.of(changes), setChangesData.of(changes)],
+                        changes: { from: 0, to: editorSnapshot.length, insert: Text.of(normalized.split('\n')) },
+                        annotations: keepCanonical ? canonicalAutoFix.of(true) : undefined,
+                        effects: [setChangesEffect.of(ranges), setChangesData.of(ranges)],
                     });
+
+                    if (keepCanonical) onChange(fixedSource);
                 } else {
                     onChange(fixedSource);
                 }
+
+                return true;
             } catch (err) {
                 const failure = err instanceof Error ? err : new Error('Не удалось выполнить автоисправление');
                 setError(failure.message);
@@ -147,11 +171,13 @@ export function useAutoFix(
                 setIsFixing(false);
             }
         },
-        [formatFixedSource, onChange, onError, viewRef],
+        [formatFixedSource, onChange, onError, preserveLineEndings, viewRef],
     );
     const fixAll = useCallback(
         async (errors?: MdxRenderError[]) => {
-            if (adapter) await run((source) => adapter.fix(source, errors));
+            if (adapter) return run((source) => adapter.fix(source, errors));
+
+            return undefined;
         },
         [adapter, run],
     );

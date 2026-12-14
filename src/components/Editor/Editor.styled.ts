@@ -93,7 +93,7 @@ export const Buttons = styled.div`
     padding-right: 13px;
     padding-left: 50px;
     display: flex;
-    flex-flow: row;
+    flex-flow: row wrap;
     gap: 8px;
     width: 100%;
     box-sizing: border-box;
@@ -103,7 +103,7 @@ export const Buttons = styled.div`
 
 export const ButtonsGroup = styled.div`
     display: flex;
-    flex-flow: row;
+    flex-flow: row wrap;
     gap: 8px;
 `;
 
@@ -132,7 +132,12 @@ export const ActionButton = styled.div<{ $disabled?: boolean }>`
         `}
 `;
 
-export const BigActionButton = styled(ActionButton)<{ $open?: boolean; $loading?: boolean; $disabled?: boolean; $hasErrors?: boolean }>`
+export const BigActionButton = styled(ActionButton)<{
+    $open?: boolean;
+    $loading?: boolean;
+    $disabled?: boolean;
+    $hasErrors?: boolean;
+}>`
     min-width: 100px;
 
     ${({ $hasErrors }) =>
@@ -154,4 +159,12 @@ export const BigActionButton = styled(ActionButton)<{ $open?: boolean; $loading?
             opacity: 0.7;
             pointer-events: none;
         `}
+`;
+
+export const ModeToggle = styled.label`
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    min-height: 32px;
 `;

@@ -97,5 +97,7 @@ export interface EditorProps extends EditorFieldProps {
     autoFixAdapter?: AutoFixAdapter;
     onAutoFixError?: (error: Error) => void;
     renderAutoFixError?: (message: string, dismiss: () => void) => ReactNode;
+    visualModeEnabled?: boolean;
+    visualLabelId?: string;
     keys?: string[];
 }

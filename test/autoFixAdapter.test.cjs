@@ -63,7 +63,7 @@ test('hook не применяет устаревший или некоррек�
     const pending = render('old').fixAll();
     render('edited');
     resolve({ fixedSource: 'fixed', changes: [] });
-    await pending;
+    assert.equal(await pending, undefined);
     assert.deepEqual(applied, []);
     assert.match(errors[0], /изменился/);
     const invalid = render('edited').fixAll();
@@ -88,7 +88,7 @@ test('hook применяет вставку и удаление одной тр
         let state = EditorState.create({ doc: source, extensions: [highlightChanges, changesDataField] });
         const view = { get state() { return state; }, dispatch(spec) { state = state.update(spec).state; } };
         const adapter = { fix: async () => ({ fixedSource: fixed, changes: [{ from: 999, to: 1000, originalText: '', fixedText: '', explanation: 'правка' }] }) };
-        await useAutoFix(adapter, source, () => {}, { current: { view } }).fixAll();
+        assert.equal(await useAutoFix(adapter, source, () => {}, { current: { view } }).fixAll(), true);
         assert.equal(state.doc.toString(), fixed);
         let count = 0; state.field(highlightChanges).between(0, fixed.length, () => count++);
         assert.equal(count, 1);
@@ -241,4 +241,50 @@ test('адаптер отправляет оба варианта запроса
             ['/auto-fix', 'POST', { source: 'source', singleError: error }],
         ]);
     } finally { global.fetch = original; }
+});
+
+test('автоисправление сохраняет CRLF и сопоставляет подсветку с документом CodeMirror', async () => {
+    const Module = require('node:module');
+    const originalLoad = Module._load;
+    const hooks = { useState: (value) => [value, () => {}], useRef: (value) => ({ current: value }), useCallback: (fn) => fn };
+    delete require.cache[require.resolve('../src/hooks/useAutoFix.ts')];
+    let useAutoFix;
+    let canonicalAutoFix;
+    try {
+        Module._load = function (name, ...rest) {
+            return name === 'react' ? hooks : originalLoad.call(this, name, ...rest);
+        };
+        ({ useAutoFix, canonicalAutoFix } = require('../src/hooks/useAutoFix.ts'));
+    } finally {
+        Module._load = originalLoad;
+    }
+    const original = 'Заголовок\r\n\r\n<Badge>\r\n';
+    const fixedSource = original.replace('<Badge>', '<Badge />');
+    const changesDataField = require('../src/extensions/changesHoverTooltip.ts').changesDataField;
+    let state = EditorState.create({ doc: original, extensions: [highlightChanges, changesDataField] });
+    const emitted = [];
+    const view = {
+        get state() { return state; },
+        dispatch(spec) {
+            const transaction = state.update(spec);
+            assert.equal(transaction.annotation(canonicalAutoFix), true);
+            state = transaction.state;
+        },
+    };
+    const adapter = {
+        async fix(source) {
+            assert.equal(source, original);
+            const from = source.indexOf('<Badge>');
+            return {
+                fixedSource,
+                changes: [{ from, to: from + 7, originalText: '<Badge>', fixedText: '<Badge />', explanation: 'Закрыть тег' }],
+            };
+        },
+    };
+    const editor = useAutoFix(adapter, original, (value) => emitted.push(value), { current: { view } }, undefined, false, undefined, true);
+
+    assert.equal(await editor.fixAll(), true);
+    assert.deepEqual(emitted, [fixedSource]);
+    const [highlight] = state.field(changesDataField);
+    assert.equal(state.doc.sliceString(highlight.from, highlight.to), '<Badge />');
 });

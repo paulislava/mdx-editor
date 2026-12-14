@@ -1,0 +1,219 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+
+require.extensions['.ts'] = (module, filename) => module._compile(
+    ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+        fileName: filename,
+        compilerOptions: { module: ts.ModuleKind.Node16, esModuleInterop: true },
+    }).outputText,
+    filename,
+);
+
+const modelPath = path.join(__dirname, '../src/components/VisualEditor/model.ts');
+const extensionsPath = path.join(__dirname, '../src/components/VisualEditor/extensions.ts');
+const open = (source) => {
+    const createSession = fs.existsSync(modelPath) && require(modelPath).createVisualSession;
+    assert.equal(typeof createSession, 'function', 'MDX должен открываться как редактируемый документ');
+    return createSession(source);
+};
+
+const nodes = (node) => [node, ...(node.content ?? []).flatMap(nodes)];
+const edit = (doc, before, after) => {
+    const target = nodes(doc).find((node) => node.type === 'text' && node.text.includes(before));
+    assert.ok(target, `Текст «${before}» должен быть доступен для редактирования`);
+    target.text = target.text.replace(before, after);
+};
+
+const source = [
+    '',
+    '## Начало {#start}',
+    '',
+    '<Outer title={pick("x > y") } {...props} debug>',
+    '  <Inner label=\'точная запись\'>',
+    '',
+    '    Стена  __важно__ и {globalThis.trigger()} <!-- старый комментарий -->.',
+    '',
+    '  </Inner>',
+    '</Outer>',
+    '',
+    '{/*  скрытый комментарий  */}',
+    '',
+    '| Колонка | Ещё |',
+    '| :---- | ----: |',
+    '| старое  |  готово |',
+    '',
+    '![Текст](/picture.png "Описание")',
+    '',
+].join('\r\n');
+
+test('MDX сохраняет исходные байты после открытия в схеме редактора, показывает вложенные блоки и изображения', async () => {
+    const session = await open(source);
+    const { getSchema } = require('@tiptap/core');
+    const { visualExtensions } = require(extensionsPath);
+    const document = getSchema(visualExtensions).nodeFromJSON(session.content);
+    document.check();
+    const json = document.toJSON();
+    assert.equal(session.serialize(json), source);
+    const kinds = nodes(json);
+    assert.ok(kinds.some((node) => node.type === 'mdxComponent' && node.attrs.name === 'Outer'
+        && nodes(node).some((child) => child.type === 'mdxComponent' && child.attrs.name === 'Inner')));
+    assert.ok(kinds.some((node) => node.type === 'image' && node.attrs.src === '/picture.png'));
+    assert.ok(kinds.some((node) => node.type === 'tableCell'));
+});
+
+test('правка текста компонента и ячейки таблицы меняет только соответствующие диапазоны', async () => {
+    const session = await open(source);
+    const doc = structuredClone(session.content);
+    edit(doc, 'Стена', 'Крыша');
+    edit(doc, 'старое', 'новое');
+    assert.equal(session.serialize(doc), source.replace('Стена', 'Крыша').replace('старое', 'новое'));
+});
+
+test('изменение вложенного текста не меняет атрибуты, комментарии и соседние разметки', async () => {
+    const input = 'Перед <Card a={foo({ value: ">" })} title=\'x\'>a &amp; старое <Badge/> b</Card> и __текст__.\n';
+    const session = await open(input);
+    const doc = structuredClone(session.content);
+    edit(doc, 'старое', 'новое');
+    assert.equal(session.serialize(doc), input.replace('старое', 'новое'));
+});
+
+test('новые форматирования, блоки и спецсимволы сериализуются в валидный MDX', async () => {
+    const session = await open('Исходный текст');
+    const doc = {
+        type: 'doc',
+        content: [
+            { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Заголовок' }] },
+            { type: 'paragraph', content: [
+                { type: 'text', text: 'Подчёркивание', marks: [{ type: 'underline' }] },
+                { type: 'text', text: ' {текст} ' },
+                { type: 'text', text: 'Ссылка', marks: [{ type: 'link', attrs: { href: '/doc' } }] },
+            ] },
+            { type: 'bulletList', content: [{ type: 'listItem', content: [
+                { type: 'paragraph', content: [{ type: 'text', text: 'Пункт' }] },
+            ] }] },
+            { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: '<Code />' }] },
+        ],
+    };
+    const result = session.serialize(doc);
+    assert.match(result, /## Заголовок/);
+    assert.match(result, /<u>Подчёркивание<\/u>/);
+    assert.match(result, /\[Ссылка\]\(\/doc\)/);
+    const reopened = await open(result);
+    assert.ok(nodes(reopened.content).some((node) => node.type === 'text' && node.text === ' {текст} '));
+    assert.ok(nodes(reopened.content).some((node) => node.type === 'bulletList'));
+    assert.ok(nodes(reopened.content).some((node) => node.type === 'codeBlock' && node.attrs.language === 'js'));
+});
+
+test('при ошибке синтаксиса визуальный документ не создаётся', async () => {
+    await assert.rejects(async () => open('<Cards><Card></Cards>'), /closing tag|закрыва/i);
+});
+
+test('код внутри форматирования остаётся редактируемым и сохраняет исходные разделители', async () => {
+    const input = 'До __`старое`__ после.\n';
+    const session = await open(input);
+    const doc = structuredClone(session.content);
+    edit(doc, 'старое', 'новое');
+    assert.equal(session.serialize(doc), 'До __`новое`__ после.\n');
+});
+
+test('ссылочный Markdown и статический JSX показывают изображения без вычисления выражений', async () => {
+    const input = '![Схема][scheme]\n\n[scheme]: /scheme.png "Подпись"\n\n<img src="/jsx.png" alt="JSX" />\n';
+    const session = await open(input);
+    const images = nodes(session.content).filter((node) => node.type === 'image');
+    assert.deepEqual(images.map((node) => node.attrs.src), ['/scheme.png', '/jsx.png']);
+    assert.equal(session.serialize(session.content), input);
+});
+
+test('пустая ячейка редактируется без переписывания таблицы', async () => {
+    const input = '| A |  B  |\n| --- | --- |\n|   |  b  |\n';
+    const session = await open(input);
+    const doc = structuredClone(session.content);
+    const cell = nodes(doc).find((node) => node.type === 'tableCell' && !node.content);
+    assert.ok(cell);
+    cell.content = [{ type: 'text', text: 'a|x' }];
+    assert.equal(session.serialize(doc), input.replace('|   |  b', '| a\\|x  |  b'));
+});
+
+test('жирное форматирование выделения через зачёркивание сохраняется после повторного открытия', async () => {
+    const input = '~~Было~~ после\n\nСоседний __текст__';
+    const session = await open(input);
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const schema = getSchema(visualExtensions);
+    const state = EditorState.create({ doc: schema.nodeFromJSON(session.content), schema });
+    const changed = state.tr.addMark(1, 'Было после'.length + 1, schema.marks.bold.create());
+    const serialized = session.serialize(changed.doc.toJSON());
+    const reopened = await open(serialized);
+    const firstParagraph = reopened.content.content[0].content;
+    assert.equal(firstParagraph.map((node) => node.text).join(''), 'Было после');
+    assert.ok(firstParagraph.every((node) => node.marks.some((mark) => mark.type === 'bold')));
+    assert.ok(firstParagraph[0].marks.some((mark) => mark.type === 'strike'));
+    assert.ok(serialized.endsWith('\n\nСоседний __текст__'));
+});
+
+test('визуальный документ защищает выражения, JSX и комментарии от потери при смене формата блока', async () => {
+    const input = 'До {someValue} после <Badge tone="green" />.\n\n{/* комментарий */}';
+    const session = await open(input);
+    const doc = { type: 'doc', content: [{ type: 'codeBlock', content: [{ type: 'text', text: 'До после.' }] }] };
+    assert.throws(() => session.serialize(doc), /исходном MDX/);
+});
+
+test('код не поглощает выражения или компоненты в выделении', async () => {
+    const session = await open('До {someValue} после <Badge tone="green" />.');
+    const doc = structuredClone(session.content);
+    doc.content[0].content.forEach((node) => node.marks.push({ type: 'code' }));
+    assert.throws(() => session.serialize(doc), /исходном MDX/);
+});
+
+test('новая Markdown-ссылка не вкладывается внутрь существующей JSX-ссылки', async () => {
+    const session = await open('<a href="/old" target="_blank">Ссылка</a>');
+    const doc = structuredClone(session.content);
+    nodes(doc).find((node) => node.type === 'text').marks.push({ type: 'link', attrs: { href: '/new' } });
+    assert.throws(() => session.serialize(doc), /исходном MDX/);
+});
+
+test('преобразование в блок кода не может удалить встроенное изображение', async () => {
+    const original = 'До ![Схема](/image.png) после.\n';
+    const session = await open(original);
+    const doc = { type: 'doc', content: [{ type: 'codeBlock', content: [{ type: 'text', text: 'До  после.' }] }] };
+
+    assert.throws(() => session.serialize(doc));
+    assert.equal(session.serialize(session.content), original);
+});
+
+test('синтетическая GFM-ссылка в компоненте сохраняет точные границы соседнего текста', async () => {
+    const input = '<Box>\r\n\r\nСвязано-www.example.test.\r\n\r\n</Box>\r\n';
+    const session = await open(input);
+    assert.equal(session.serialize(session.content), input);
+    const doc = structuredClone(session.content);
+    const link = nodes(doc).find((node) => node.marks?.some((mark) => mark.type === 'link'));
+    assert.equal(link.text, 'www.example.test');
+    assert.equal(link.marks.find((mark) => mark.type === 'link').attrs.href, 'http://www.example.test');
+    edit(doc, 'Связано', 'Проверено');
+    assert.equal(session.serialize(doc), input.replace('Связано', 'Проверено'));
+});
+
+test('вложенное повторное выделение жирным сохраняет разметку вокруг ссылки', async () => {
+    const input = '<Box>\n\n**[__Текст__](/page)**.\n\n</Box>\n';
+    const session = await open(input);
+    assert.equal(session.serialize(session.content), input);
+    const doc = structuredClone(session.content);
+    const label = nodes(doc).find((node) => node.type === 'text' && node.text === 'Текст');
+    assert.equal(label.marks.filter((mark) => mark.type === 'bold').length, 1);
+    assert.ok(label.marks.some((mark) => mark.type === 'link'));
+    edit(doc, 'Текст', 'Ссылка');
+    assert.equal(session.serialize(doc), input.replace('Текст', 'Ссылка'));
+});
+
+test('уже опубликованная автоссылка внутри JSX-ссылки сохраняется как исходный фрагмент', async () => {
+    const input = '<a href="/old">Сайт www.example.test</a>.\n';
+    const session = await open(input);
+    assert.equal(session.serialize(session.content), input);
+    const doc = structuredClone(session.content);
+    edit(doc, 'Сайт', 'Адрес');
+    assert.equal(session.serialize(doc), input.replace('Сайт', 'Адрес'));
+});
