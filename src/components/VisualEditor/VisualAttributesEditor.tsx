@@ -425,7 +425,8 @@ export function VisualAttributesEditor({
                 <div aria-label="Поля атрибутов">
                     {displayed.map((field) => {
                         const label = field.description?.trim() || field.name;
-                        const types = [field.type, ...(field.possibleTypes ?? [])];
+                        const inferred = field.value === undefined ? undefined : typeof field.value;
+                        const types = [field.type ?? inferred, ...(field.possibleTypes ?? [])];
                         const isBoolean =
                             types.includes('boolean') &&
                             (!field.possibleValues?.length ||
@@ -499,18 +500,29 @@ export function VisualAttributesEditor({
                             );
                         } else if (types.includes('string') || types.includes('number')) {
                             const numeric = types.includes('number') && !types.includes('string');
-                            control = (
-                                <input
-                                    id={`${draftId}-${field.name}`}
-                                    type={numeric ? 'number' : 'text'}
-                                    value={field.value === undefined ? '' : String(field.value)}
-                                    disabled={disabled}
-                                    onChange={(event) => {
-                                        const text = event.currentTarget.value;
+                            const input = {
+                                id: `${draftId}-${field.name}`,
+                                type: numeric ? ('number' as const) : ('text' as const),
+                                label,
+                                value: field.value === undefined ? '' : String(field.value),
+                                disabled,
+                                onChange: (text: string) => {
+                                    if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
 
-                                        if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
-                                        setField(field.name, numeric ? (text === '' ? undefined : Number(text)) : text);
-                                    }}
+                                    if (!numeric) setField(field.name, text);
+                                    else setField(field.name, text === '' ? undefined : Number(text));
+                                },
+                            };
+                            control = controls?.input ? (
+                                controls.input(input)
+                            ) : (
+                                <input
+                                    id={input.id}
+                                    aria-label={label}
+                                    type={input.type}
+                                    value={input.value}
+                                    disabled={input.disabled}
+                                    onChange={(event) => input.onChange(event.currentTarget.value)}
                                 />
                             );
                         }

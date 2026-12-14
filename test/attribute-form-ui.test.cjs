@@ -156,3 +156,24 @@ test('массив и объект можно редактировать как 
         container.remove();
     }
 });
+
+test('строковый атрибут без манифеста редактируется в поле Strapi или CodeMirror', async () => {
+    const source = '<Card title="Пример" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+            controls: { input: ({ label, value }) => React.createElement('input', { 'aria-label': label, value, readOnly: true }) },
+        })));
+        assert.equal(container.querySelector('input[aria-label="title"]')?.value, 'Пример');
+        await React.act(async () => container.querySelector('[aria-label="Редактировать JSX: title"]').click());
+        assert.equal(editorText(container.querySelector('[aria-label="Исходный текст: title"]')), 'title="Пример"');
+        assert.ok(!container.querySelector('input[aria-label="title"]'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});

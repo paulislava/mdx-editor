@@ -391,12 +391,23 @@ test('компоненты без детей показывают исходны
     const input = '<Card enabled title="Текст" count={1 + 2} {...props} />\n\n<Empty value={foo}></Empty>\n';
     const session = await open(input);
     const [self, paired] = session.content.content;
-    assert.deepEqual(self.attrs.attributeRows, [
-        { name: 'enabled', value: true }, { name: 'title', value: 'Текст' },
-        { name: 'count', value: '{1 + 2}' }, { name: '...', value: '{...props}' },
-    ]);
+    assert.equal(self.attrs.attributeCount, 4);
     assert.equal(paired.attrs.componentCard, true);
-    assert.deepEqual(paired.attrs.attributeRows, [{ name: 'value', value: '{foo}' }]);
-    assert.deepEqual(session.attributeRows('<Card other={bar} />'), [{ name: 'other', value: '{bar}' }]);
+    assert.equal(paired.attrs.attributeCount, 1);
+    assert.equal(session.attributeCount('<Card other={bar} />'), 1);
     assert.equal(session.serialize(session.content), input);
+});
+
+test('смена числа атрибутов вложенного компонента не меняет байты за границами тега', async () => {
+    const opening = '<ResponsiveStyle mobile="color: red;">';
+    const updated = '<ResponsiveStyle mobile="color: red;" rules={{ color: "blue" }} items={[320, 768]}>';
+    const input = 'До\n\n' + opening + '\n  <BlogTable>\n    Текст\n  </BlogTable>\n</ResponsiveStyle>\n\nПосле\n';
+    const session = await open(input);
+    const doc = structuredClone(session.content);
+    const outer = nodes(doc).find(node => node.attrs?.name === 'ResponsiveStyle');
+    outer.attrs.opening = updated;
+    outer.attrs.attributeCount = session.attributeCount(updated);
+    const expected = input.replace(opening, updated);
+    session.acceptAttributeEdit(outer.attrs.sourceId, updated, doc, expected);
+    assert.equal(session.serialize(doc), expected);
 });

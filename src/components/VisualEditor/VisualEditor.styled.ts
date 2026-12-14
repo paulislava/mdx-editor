@@ -212,10 +212,7 @@ export const Surface = styled.div`
     }
 
     .tiptap [data-mdx-attribute-count] {
-        padding: 2px 5px;
         color: var(--mdx-muted);
-        background: var(--mdx-background);
-        border-radius: 4px;
     }
 
     .tiptap [data-mdx-component-card] {
@@ -237,45 +234,6 @@ export const Surface = styled.div`
     .tiptap [data-mdx-component-card-label] {
         color: var(--mdx-muted);
         font: 0.85em monospace;
-    }
-
-    .tiptap [data-mdx-attribute-table] {
-        display: table;
-        margin-block-start: 4px;
-        border-collapse: collapse;
-        color: var(--mdx-color);
-        font: 0.9em monospace;
-    }
-
-    .tiptap [data-mdx-attribute-row] {
-        display: table-row;
-    }
-
-    .tiptap :is([data-mdx-attribute-name], [data-mdx-attribute-value]) {
-        display: table-cell;
-        border: 1px solid var(--mdx-border);
-        padding: 3px 6px;
-        overflow-wrap: anywhere;
-        white-space: pre-wrap;
-    }
-
-    .tiptap [data-mdx-attribute-name] {
-        font-weight: 600;
-    }
-
-    .tiptap [contenteditable='false'] [data-mdx-attribute-value] {
-        cursor: pointer;
-    }
-
-    .tiptap [data-mdx-boolean] {
-        display: inline-flex;
-        align-items: center;
-        vertical-align: middle;
-        pointer-events: none;
-    }
-
-    .tiptap [data-mdx-boolean]:has([role='checkbox']) > input {
-        display: none;
     }
 
     .tiptap [data-mdx-diagnostic='error'] {

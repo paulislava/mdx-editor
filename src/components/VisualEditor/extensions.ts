@@ -2,7 +2,6 @@ import { Extension, Mark, Node, type Extensions } from '@tiptap/core';
 import { Code } from '@tiptap/extension-code';
 import { StarterKit } from '@tiptap/starter-kit';
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
-import { DOMSerializer } from '@tiptap/pm/model';
 import type { NodeViewConstructor } from '@tiptap/pm/view';
 
 const source = Extension.create({
@@ -65,37 +64,13 @@ const headingAnnotation = Node.create({
     renderHTML: ({ node }) => ['span', { 'data-mdx-annotation': '', contenteditable: 'false' }, node.attrs.raw],
 });
 
-type AttributeRow = { name: string; value: string | boolean };
+const attributePlural = new Intl.PluralRules('ru');
 
-function attributeTable(rows: AttributeRow[], inline: boolean): [string, ...any[]] {
-    const table = inline ? 'span' : 'table';
-    const row = inline ? 'span' : 'tr';
-    const cell = inline ? 'span' : 'td';
-    const children = rows.map(({ name, value }) => [
-        row,
-        { 'data-mdx-attribute-row': '', ...(inline ? { role: 'row' } : {}) },
-        [cell, { 'data-mdx-attribute-name': '', ...(inline ? { role: 'cell' } : {}) }, name],
-        [
-            cell,
-            { 'data-mdx-attribute-value': '', ...(inline ? { role: 'cell' } : {}) },
-            typeof value === 'boolean'
-                ? [
-                      'span',
-                      { 'data-mdx-boolean': String(value), 'data-mdx-boolean-label': name },
-                      [
-                          'input',
-                          { type: 'checkbox', disabled: '', 'aria-label': name, ...(value ? { checked: '' } : {}) },
-                      ],
-                  ]
-                : value,
-        ],
-    ]);
+function componentTitle(name: string, count: number) {
+    if (!count) return name;
+    const forms: Record<string, string> = { one: 'атрибут', few: 'атрибута', many: 'атрибутов' };
 
-    return [
-        table,
-        { 'data-mdx-attribute-table': '', ...(inline ? { role: 'table' } : {}) },
-        ...(inline ? children : [['tbody', ...children]]),
-    ];
+    return `${name} · ${count} ${forms[attributePlural.select(count)] ?? 'атрибутов'}`;
 }
 
 function component(inline: boolean) {
@@ -112,7 +87,7 @@ function component(inline: boolean) {
             opening: { default: '', rendered: false },
             closing: { default: '', rendered: false },
             componentCard: { default: false, rendered: false },
-            attributeRows: { default: [], rendered: false },
+            attributeCount: { default: 0, rendered: false },
         }),
         addProseMirrorPlugins() {
             const nodeView: NodeViewConstructor = (node, view, getPos) => {
@@ -123,8 +98,6 @@ function component(inline: boolean) {
                 const count = document.createElement('span');
                 const caret = document.createTextNode('');
                 const contentDOM = document.createElement(tag);
-                const attributesDOM = document.createElement(tag);
-                attributesDOM.contentEditable = 'false';
                 dom.dataset.mdxComponent = '';
                 button.dataset.mdxComponentLabel = '';
                 button.type = 'button';
@@ -134,30 +107,24 @@ function component(inline: boolean) {
                 button.append(text, count, caret);
                 button.style.cursor = 'pointer';
                 contentDOM.dataset.mdxComponentContent = '';
-                dom.append(button, contentDOM, attributesDOM);
+                dom.append(button, contentDOM);
                 let currentNode = node;
                 let expanded = true;
                 const render = () => {
                     const name = currentNode.attrs.name || '…';
                     const description = currentNode.attrs.displayLabel;
                     const card = currentNode.attrs.componentCard;
-                    const label = description || (card ? name : `<${name}>`);
+                    const label = description || name;
                     const accessibleName = description || name;
                     const action = expanded ? 'Свернуть' : 'Развернуть';
 
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
-                    const rows = currentNode.attrs.attributeRows as AttributeRow[];
-                    text.data = card ? label : `${label} `;
-                    count.hidden = card;
-                    count.textContent = card ? '' : String(rows?.length ?? 0);
+                    const attributeCount = currentNode.attrs.attributeCount as number;
+                    text.data = label;
+                    count.hidden = !attributeCount;
+                    count.textContent = attributeCount ? componentTitle('', attributeCount) : '';
                     caret.data = card ? '' : ` ${expanded ? '▾' : '▸'}`;
-                    attributesDOM.replaceChildren();
-
-                    if (card && rows?.length) {
-                        const table = DOMSerializer.renderSpec(document, attributeTable(rows, inline)).dom;
-                        attributesDOM.appendChild(table);
-                    }
 
                     if (card) {
                         button.removeAttribute('aria-expanded');
@@ -167,11 +134,12 @@ function component(inline: boolean) {
                     } else {
                         button.setAttribute('aria-expanded', String(expanded));
                         button.setAttribute('aria-label', `${action} ${accessibleName}`);
+                        const hint = 'Двойной щелчок открывает атрибуты';
                         button.setAttribute(
                             'aria-description',
-                            `Атрибутов: ${rows?.length ?? 0}. Двойной щелчок открывает атрибуты.`,
+                            attributeCount ? `${componentTitle(accessibleName, attributeCount)}. ${hint}` : hint,
                         );
-                        button.title = `Атрибутов: ${rows?.length ?? 0}. Двойной щелчок открывает атрибуты.`;
+                        button.title = hint;
                     }
                     contentDOM.hidden = card || !expanded;
                 };
@@ -232,8 +200,6 @@ function component(inline: boolean) {
                     },
                     stopEvent: (event) => button.contains(event.target as globalThis.Node),
                     ignoreMutation: (mutation) =>
-                        mutation.target === attributesDOM ||
-                        attributesDOM.contains(mutation.target) ||
                         mutation.target === button ||
                         button.contains(mutation.target) ||
                         (mutation.type === 'attributes' &&
@@ -253,7 +219,7 @@ function component(inline: boolean) {
                 [
                     tag,
                     { 'data-mdx-component-label': '', contenteditable: 'false' },
-                    node.attrs.displayLabel || `<${node.attrs.name || '…'}>`,
+                    componentTitle(node.attrs.displayLabel || node.attrs.name || '…', node.attrs.attributeCount),
                 ],
                 [tag, { 'data-mdx-component-content': '' }, 0],
             ];
@@ -273,24 +239,21 @@ function opaque(inline: boolean) {
             label: { default: 'MDX', rendered: false },
             displayLabel: { default: null, rendered: false },
             componentCard: { default: false, rendered: false },
-            attributeRows: { default: [], rendered: false },
+            attributeCount: { default: 0, rendered: false },
         }),
         renderHTML: ({ node }) => {
             const attrs = { 'data-mdx-opaque': '', contenteditable: 'false', title: node.attrs.raw };
 
             if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
-            const rows = node.attrs.attributeRows as AttributeRow[];
-            const table = rows?.length ? attributeTable(rows, inline) : undefined;
 
             return [
                 inline ? 'span' : 'div',
-                { ...attrs, 'data-mdx-component-card': '' },
+                { 'data-mdx-opaque': '', contenteditable: 'false', 'data-mdx-component-card': '' },
                 [
                     inline ? 'span' : 'div',
                     { 'data-mdx-component-card-label': '' },
-                    node.attrs.displayLabel || node.attrs.label,
+                    componentTitle(node.attrs.displayLabel || node.attrs.label, node.attrs.attributeCount),
                 ],
-                ...(table ? [table] : []),
             ];
         },
     });

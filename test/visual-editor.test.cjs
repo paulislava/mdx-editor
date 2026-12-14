@@ -505,7 +505,7 @@ test('visual component attributes can be opened and only their opening tag is ed
     }
 });
 
-test('a read-only boolean renderer preserves the value and opens the attribute popup from the card', async () => {
+test('component card opens the popup with its boolean attribute', async () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -520,11 +520,13 @@ test('a read-only boolean renderer preserves the value and opens the attribute p
             onChange: ({ target }) => changes.push(target.value),
         })));
         const content = await waitForContent(container);
-        const checkbox = content.querySelector('button[role="checkbox"][aria-label="bold"]');
-        assert.ok(checkbox?.disabled);
-        assert.equal(checkbox.getAttribute('aria-checked'), 'false');
-        await act(async () => checkbox.closest('[data-mdx-attribute-value]').click());
-        assert.ok(document.querySelector('dialog[open]'));
+        const card = content.querySelector('[data-mdx-component-card-label]');
+        assert.equal(card.textContent, 'DsplS · 3 атрибута');
+        assert.ok(!content.querySelector('[role="checkbox"]'));
+        await act(async () => card.click());
+        const dialog = document.querySelector('dialog[open]');
+        assert.ok(dialog);
+        assert.equal(dialog.querySelector('button[role="checkbox"][aria-label="bold"]')?.getAttribute('aria-checked'), 'false');
         assert.deepEqual(changes, []);
     } finally {
         await act(async () => root.unmount());
@@ -742,8 +744,8 @@ test('double-click opens the nested component attributes and shows both counts',
         const content = await waitForContent(container);
         const outer = content.querySelector('[aria-label="Свернуть ResponsiveStyle"]');
         const inner = content.querySelector('[aria-label="Свернуть BlogTable"]');
-        assert.equal(outer.querySelector('[data-mdx-attribute-count]')?.textContent, '1');
-        assert.equal(inner.querySelector('[data-mdx-attribute-count]')?.textContent, '2');
+        assert.equal(outer.querySelector('[data-mdx-attribute-count]')?.textContent.trim(), '· 1 атрибут');
+        assert.equal(inner.querySelector('[data-mdx-attribute-count]')?.textContent.trim(), '· 2 атрибута');
         await act(async () => inner.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })));
         assert.ok(document.querySelector('dialog[open] [aria-label="Атрибуты компонента BlogTable"]'));
         assert.deepEqual(changes, []);

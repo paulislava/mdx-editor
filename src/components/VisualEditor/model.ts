@@ -3,7 +3,7 @@
 import { getSchema, type JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 
-import { componentAttributes, componentDescription } from '../../utils/componentManifest';
+import { componentDescription } from '../../utils/componentManifest';
 import { createFragmentReference, standaloneFragmentReference } from '../../utils/fragmentMarker';
 import type { Fragment, MdxComponents } from '../Editor/Editor.types';
 
@@ -20,7 +20,7 @@ export type VisualSession = {
     projectDiagnosticSource(source: string): { doc: ProseMirrorNode; blocks: ReadonlyMap<number, SourceRange> };
     createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
     createFragment(documentId: string): JSONContent;
-    attributeRows(opening: string): AttributeRow[];
+    attributeCount(opening: string): number;
     attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
     acceptAttributeEdit(sourceId: number, opening: string, doc: JSONContent, expectedSource: string): void;
 };
@@ -37,68 +37,6 @@ export type VisualSource = {
     fragments: readonly Pick<Fragment, 'Title' | 'Content' | 'documentId'>[];
     components?: MdxComponents | null;
 };
-
-type AttributeRow = { name: string; value: string | boolean };
-type JsxAttribute = {
-    type?: string;
-    name?: string;
-    value?:
-        | string
-        | null
-        | {
-              value?: string;
-              data?: { estree?: { body?: { expression?: { type: string; value?: unknown } }[] } };
-          };
-    position?: { start: { offset?: number }; end: { offset?: number } };
-};
-
-function literalAttribute(value: JsxAttribute['value']): unknown {
-    if (value === null) return true;
-
-    if (!value || typeof value === 'string') return value;
-    const expression = value.data?.estree?.body?.[0]?.expression;
-
-    if (expression?.type === 'Literal') return expression.value;
-
-    // Signed numbers are unary expressions in ESTree.
-    const text = value.value?.trim();
-
-    return text && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : undefined;
-}
-
-function attributeRowsFromNode(source: string, node: VisualMdxNode, components?: MdxComponents | null): AttributeRow[] {
-    const attributes = componentAttributes(components?.[node.name ?? '']);
-
-    return ((node.attributes ?? []) as JsxAttribute[]).flatMap((attribute) => {
-        const start = attribute.position?.start.offset;
-        const end = attribute.position?.end.offset;
-
-        if (start == null || end == null) return [];
-        const raw = source.slice(start, end);
-
-        if (attribute.type === 'mdxJsxExpressionAttribute') return [{ name: '...', value: raw }];
-
-        if (!attribute.name) return [];
-        const rest = raw.slice(attribute.name.length).trim();
-        const definition = attributes.find(({ name }) => name === attribute.name);
-        const label = definition?.description?.trim();
-        const literal = literalAttribute(attribute.value);
-        const description = definition?.valueDescriptions?.find(({ value }) => value === literal)?.description?.trim();
-
-        return [
-            {
-                name: label || attribute.name,
-                value:
-                    typeof literal === 'boolean'
-                        ? literal
-                        : description ??
-                          (typeof literal === 'string' || typeof literal === 'number'
-                              ? String(literal)
-                              : rest.slice(1).trim()),
-            },
-        ];
-    });
-}
 
 type Mark = NonNullable<JSONContent['marks']>[number];
 
@@ -278,7 +216,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         const opening = source.slice(start, openingEnd);
 
         const displayLabel = componentDescription(components?.[ast.name ?? '']);
-        const attributeRows = attributeRowsFromNode(source, ast, components);
+        const attributeCount = ast.attributes?.length ?? 0;
 
         if (opening.endsWith('/>')) {
             return remember(ast, {
@@ -288,7 +226,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     label: ast.name ?? '…',
                     displayLabel,
                     componentCard: true,
-                    attributeRows,
+                    attributeCount,
                 },
             });
         }
@@ -306,7 +244,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 closing: source.slice(closingStart, end),
                 displayLabel,
                 componentCard,
-                attributeRows,
+                attributeCount,
             },
             content: isInline ? phrasing(ast.children) : blockChildren(ast.children, !ast.children?.length, true),
         });
@@ -567,7 +505,7 @@ function protectedStructure(
     if (!protectedTypes.has(node.type) || isNew(node)) return descendants;
     const attrs = { ...canonical(node) };
     delete attrs.sourceId;
-    delete attrs.attributeRows;
+    delete attrs.attributeCount;
     delete attrs.displayLabel;
     delete attrs.componentCard;
 
@@ -591,7 +529,7 @@ function semanticDocument(node: JSONContent): JSONContent {
     const attrs = { ...node.attrs };
     delete attrs.sourceId;
     delete attrs.spread;
-    delete attrs.attributeRows;
+    delete attrs.attributeCount;
     delete attrs.displayLabel;
     delete attrs.componentCard;
     const marks = node.marks
@@ -717,27 +655,27 @@ export async function createVisualSession(
         if (!previous) return node.attrs;
         const field = typeof previous.opening === 'string' ? 'opening' : 'raw';
         const next = node.attrs?.[field];
-        const attrs = { ...node.attrs, attributeRows: previous.attributeRows, displayLabel: previous.displayLabel };
+        const attrs = { ...node.attrs, attributeCount: previous.attributeCount, displayLabel: previous.displayLabel };
 
         return approvedOpenings.get(id)?.has(next) ? { ...attrs, [field]: previous[field] } : attrs;
     };
     const session: VisualSession = {
         content: original.toJSON(),
         projectDiagnosticSource: reproject,
-        attributeRows(opening) {
+        attributeCount(opening) {
             try {
                 const name = /^<([A-Za-z][\w.:-]*)/.exec(opening)?.[1];
 
-                if (!name) return [];
+                if (!name) return 0;
                 const sample = opening + (/\/\s*>$/.test(opening) ? '' : `</${name}>`);
                 const root = parse(sample);
                 const find = (node: VisualMdxNode): VisualMdxNode | undefined =>
                     node.name === name ? node : node.children?.map(find).find(Boolean);
                 const node = find(root);
 
-                return node ? attributeRowsFromNode(sample, node, components) : [];
+                return node?.attributes?.length ?? 0;
             } catch {
-                return [];
+                return 0;
             }
         },
         createFragment(documentId) {
@@ -772,7 +710,7 @@ export async function createVisualSession(
                           displayLabel,
                           sourceId,
                           componentCard: true,
-                          attributeRows: [],
+                          attributeCount: 0,
                       },
                   };
             const normalized = schema.nodeFromJSON(component).toJSON();

@@ -24,7 +24,6 @@ import {
     setVisualDiagnostics,
     visualDiagnosticsExtension,
 } from './diagnostics';
-import { AttributeCheckboxes } from './AttributeCheckboxes';
 import * as S from './VisualEditor.styled';
 
 type Session = Awaited<ReturnType<typeof createVisualSession>>;
@@ -795,7 +794,7 @@ function VisualDocument({
                                     const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
                                         ...node.attrs,
                                         [field]: opening,
-                                        attributeRows: session.attributeRows(opening),
+                                        attributeCount: session.attributeCount(opening),
                                     });
                                     session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
                                     editor.view.dispatch(closeHistory(transaction));
@@ -821,7 +820,7 @@ function VisualDocument({
                         return;
                     }
                     const attribute = event.target.closest(
-                        '[data-mdx-attribute-value], [data-mdx-component-card-label], [data-mdx-component-label]',
+                        '[data-mdx-component-card-label], [data-mdx-component-label]',
                     );
                     const card = attribute?.closest('[data-mdx-component-card]');
 
@@ -840,9 +839,6 @@ function VisualDocument({
                     }
                 }}
             />
-            {editor && attributeControls?.checkbox && (
-                <AttributeCheckboxes editor={editor} renderCheckbox={attributeControls.checkbox} />
-            )}
             {editor && diagnosticTargets.length > 0 && (
                 <S.Diagnostics>
                     <summary>Замечания предпросмотра ({diagnosticTargets.length})</summary>

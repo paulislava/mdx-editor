@@ -120,7 +120,12 @@ export type AttributeDialogProps = {
 
 export type AddAttributeProps = Omit<AttributeSelectProps, 'value'>;
 
+export type AttributeInputProps = Pick<AttributeSelectProps, 'id' | 'label' | 'value' | 'disabled' | 'onChange'> & {
+    type: 'text' | 'number';
+};
+
 export type AttributeControls = {
+    input?(props: AttributeInputProps): ReactNode;
     add?(props: AddAttributeProps): ReactNode;
     select?(props: AttributeSelectProps): ReactNode;
     checkbox?(props: AttributeCheckboxProps): ReactNode;

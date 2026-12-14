@@ -411,12 +411,21 @@ export function serializeVisualDocument(
         if (!before || node.type !== before.type) return undefined;
         const paired = node.type === 'mdxComponent' || node.type === 'mdxInlineComponent';
         const sameAttrs = paired
-            ? equal({ ...node.attrs, opening: before.attrs.opening }, before.attrs)
+            ? equal(
+                  { ...node.attrs, opening: before.attrs.opening, attributeCount: before.attrs.attributeCount },
+                  before.attrs,
+              )
             : equal(node.attrs, before.attrs);
 
         if (!sameAttrs) return undefined;
 
         if (equal(node, before)) return slice(tracked);
+
+        if (paired && equal(node.content, before.content)) {
+            return patch(tracked, [
+                { start: tracked.start, end: tracked.start + before.attrs.opening.length, text: node.attrs.opening },
+            ]);
+        }
 
         if (node.type === 'listItem' && !tracked.ast.children?.length) {
             const [paragraph] = children(node);
