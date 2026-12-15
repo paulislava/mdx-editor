@@ -335,7 +335,11 @@ export const Surface = styled.div`
         background: var(--mdx-surface);
     }
 
-    .tiptap [data-mdx-image-toggle] {
+    .tiptap button[data-mdx-image-toggle] {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
         padding: 4px 8px;
         color: inherit;
         font: inherit;
@@ -350,12 +354,11 @@ export const Surface = styled.div`
     }
 
     .tiptap [data-mdx-image-toggle]::after {
-        margin-inline-start: 4px;
-        content: ' ▸';
+        content: '▸';
     }
 
     .tiptap [data-mdx-image-toggle][aria-expanded='true']::after {
-        content: ' ▾';
+        content: '▾';
     }
 
     .tiptap [data-mdx-image-card] img[hidden] {

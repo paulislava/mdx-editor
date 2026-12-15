@@ -661,6 +661,8 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
         for (const [index, card] of cards.entries()) {
             const toggle = card.querySelector('button[aria-expanded]');
             const image = card.querySelector('img');
+            assert.equal(getComputedStyle(toggle).display, 'inline-flex');
+            assert.equal(getComputedStyle(toggle).whiteSpace, 'nowrap');
             assert.equal(toggle.getAttribute('aria-expanded'), 'false');
             assert.equal(image.hidden, true);
             assert.equal(getComputedStyle(image).display, 'none');
