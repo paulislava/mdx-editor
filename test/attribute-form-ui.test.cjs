@@ -880,3 +880,38 @@ test('new event handler uses raw JavaScript even when an old manifest says strin
         container.remove();
     }
 });
+
+test('dropping a handle over another value reorders rows without inserting text into the editor', async () => {
+    const source = '<Card first="1" style={{ height: "12px" }} />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const transferred = new Map();
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+        })));
+        const css = container.querySelector('[aria-label="CSS: style"]');
+        const handle = container.querySelector('[aria-label="Переместить: first"]');
+        const row = css.closest('.mdx-attribute-row');
+        row.getBoundingClientRect = () => ({ top: 0, height: 100 });
+        const dispatch = (target, type) => {
+            const event = new window.MouseEvent(type, { clientY: 75, bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'dataTransfer', {
+                value: { setData: (format, value) => transferred.set(format, value) },
+            });
+            target.dispatchEvent(event);
+            return event;
+        };
+        await React.act(async () => dispatch(handle, 'dragstart'));
+        assert.equal(transferred.has('text/plain'), false);
+        await React.act(async () => assert.equal(dispatch(css, 'drop').defaultPrevented, true));
+        assert.equal(editorText(css), 'height: 12px;');
+        const opening = editorText(container.querySelector('[aria-label="Открывающий тег компонента"]'));
+        assert.match(opening, /^<Card style=.+ first="1" \/>$/);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});

@@ -1324,18 +1324,28 @@ export function VisualAttributesEditor({
                                             : 'after'
                                         : undefined
                                 }
-                                onDragOver={(event) => {
-                                    if (!draggedField.current || draggedField.current === field.name) return;
-                                    event.preventDefault();
-                                    event.dataTransfer.dropEffect = 'move';
-                                    const { top, height } = event.currentTarget.getBoundingClientRect();
-                                    setDropTarget({ name: field.name, before: event.clientY < top + height / 2 });
-                                }}
-                                onDrop={(event) => {
+                                onDragOverCapture={(event) => {
                                     const name = draggedField.current;
 
                                     if (!name) return;
                                     event.preventDefault();
+                                    event.stopPropagation();
+
+                                    if (name === field.name) {
+                                        setDropTarget(undefined);
+
+                                        return;
+                                    }
+                                    event.dataTransfer.dropEffect = 'move';
+                                    const { top, height } = event.currentTarget.getBoundingClientRect();
+                                    setDropTarget({ name: field.name, before: event.clientY < top + height / 2 });
+                                }}
+                                onDropCapture={(event) => {
+                                    const name = draggedField.current;
+
+                                    if (!name) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
                                     const { top, height } = event.currentTarget.getBoundingClientRect();
                                     moveField(name, field.name, event.clientY < top + height / 2);
                                     draggedField.current = undefined;
@@ -1488,7 +1498,7 @@ export function VisualAttributesEditor({
                                             onDragStart={(event) => {
                                                 draggedField.current = field.name;
                                                 event.dataTransfer.effectAllowed = 'move';
-                                                event.dataTransfer.setData('text/plain', field.name);
+                                                event.dataTransfer.setData('application/x-mdx-attribute', field.name);
                                             }}
                                             onDragEnd={() => {
                                                 draggedField.current = undefined;
