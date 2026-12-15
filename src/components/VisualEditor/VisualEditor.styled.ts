@@ -172,7 +172,24 @@ export const Surface = styled.div`
         padding: 0.25em 0.55em;
     }
 
+    .tiptap:focus-within [data-mdx-parent-level] {
+        border-color: color-mix(in srgb, var(--mdx-border) 50%, hsl(var(--mdx-parent-hue) 55% 55%));
+    }
+
     .tiptap div[data-mdx-component] {
+        margin-block: 0.5em;
+    }
+
+    .tiptap span[data-mdx-component] {
+        display: inline-block;
+        box-sizing: border-box;
+        max-width: 100%;
+        vertical-align: middle;
+    }
+
+    .tiptap span[data-mdx-component][data-mdx-multiline] {
+        display: block;
+        width: 100%;
         margin-block: 0.5em;
     }
 
@@ -213,16 +230,36 @@ export const Surface = styled.div`
 
     .tiptap [data-mdx-component-header] {
         display: inline-flex;
-        align-items: center;
-        gap: 4px;
+        align-items: stretch;
+        gap: 0;
+        border: 1px solid var(--mdx-border);
+        border-radius: 4px;
+        vertical-align: middle;
         white-space: nowrap;
     }
 
+    .tiptap span[data-mdx-component] > [data-mdx-component-content]:not([hidden]) {
+        margin-inline-start: 0.45em;
+    }
+
+    .tiptap div[data-mdx-component] > [data-mdx-component-content]:not([hidden]) {
+        margin-block-start: 0.35em;
+    }
+
+    .tiptap span[data-mdx-component][data-mdx-multiline] > [data-mdx-component-content]:not([hidden]) {
+        display: block;
+        margin-block-start: 0.35em;
+        margin-inline-start: 0;
+    }
+
     .tiptap button[data-mdx-component-settings] {
-        min-width: 24px;
-        min-height: 24px;
+        min-width: 32px;
+        min-height: 32px;
         padding: 2px;
         color: var(--mdx-muted);
+        border: 0;
+        border-inline-start: 1px solid var(--mdx-border);
+        border-radius: 0 3px 3px 0;
         vertical-align: middle;
     }
 
@@ -234,6 +271,8 @@ export const Surface = styled.div`
         display: inline-flex;
         align-items: center;
         gap: 4px;
+        border: 0;
+        border-radius: 3px 0 0 3px;
         white-space: nowrap;
     }
 
@@ -260,15 +299,22 @@ export const Surface = styled.div`
         background: var(--mdx-surface);
     }
 
-    .tiptap span[data-mdx-component-card] {
-        display: inline-grid;
+    .tiptap [data-mdx-component-card]:not([data-mdx-component]) {
+        display: flex;
+        align-items: stretch;
+        padding: 0;
+    }
+
+    .tiptap span[data-mdx-component-card]:not([data-mdx-component]) {
+        display: inline-flex;
         margin-block: 2px;
         vertical-align: middle;
     }
 
     .tiptap [data-mdx-component-card-label] {
-        display: inline-block;
-        margin-inline-end: 4px;
+        display: flex;
+        align-items: center;
+        padding-inline: 8px;
         white-space: nowrap;
         color: var(--mdx-muted);
         font: 0.85em monospace;

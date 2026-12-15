@@ -7,9 +7,37 @@ const { getMdxDiagnostics, getMdxAutofixErrors } = require('../src/utils/mdxLint
 const eyo = require('../src/utils/eyo').default;
 eyo.dictionary.addWord('ёлка');
 
-test('автоисправление объединяет ошибки текущего текста и предпросмотра без подсказок', () => {
+test('многострочный JSX style не вызывает ложную ошибку закрывающего тега', async () => {
+    const source = [
+        '<div',
+        '  style={{',
+        '    backgroundColor: "rgba(8, 8, 8, 0.06)",',
+        '    borderRadius: "16px",',
+        '  }}',
+        '>',
+        '  <Grid columns={12}>',
+        '    <Cell width={5}>',
+        '      <p',
+        '        style={{',
+        '          listStyle: "decimal",',
+        '          color: "rgba(8, 8, 8, 0.8)",',
+        '          fontSize: "16px",',
+        '        }}',
+        '      >',
+        '        Текст',
+        '      </p>',
+        '    </Cell>',
+        '  </Grid>',
+        '</div>',
+    ].join('\n');
+    assert.deepEqual(await getMdxAutofixErrors(source, []), []);
+    assert.ok(!(await getMdxDiagnostics(source)).some(({severity}) => severity === 'error'));
+    assert.ok((await getMdxAutofixErrors(source.replace('</p>', '</h2>'), [])).length > 0);
+});
+
+test('автоисправление объединяет ошибки текущего текста и предпросмотра без подсказок', async () => {
     const source = '<div>текст</span>\nелка';
-    const errors = getMdxAutofixErrors(source, [
+    const errors = await getMdxAutofixErrors(source, [
         { message: 'Ошибка предпросмотра', line: 2, column: 1 },
         { message: 'Ошибка предпросмотра', line: 2, column: 1 },
         { message: 'Подсказка предпросмотра', type: 'hint' },
@@ -19,20 +47,20 @@ test('автоисправление объединяет ошибки теку�
         { message: 'Ошибка предпросмотра', line: 2, column: 1 },
     ]);
     assert.ok(!errors.some((error) => /Возможно|Подсказка/.test(error.message)));
-    assert.deepEqual(getMdxAutofixErrors('елка', []), []);
-    assert.equal(getMdxAutofixErrors('елка', Array.from({ length: 23 }, (_, index) => ({
+    assert.deepEqual(await getMdxAutofixErrors('елка', []), []);
+    assert.equal((await getMdxAutofixErrors('елка', Array.from({ length: 23 }, (_, index) => ({
         message: 'Ошибка ' + index,
-    }))).length, 20);
-    const manyErrors = getMdxAutofixErrors('<div title="a" title="b"></div>\n'.repeat(20), [
+    })))).length, 20);
+    const manyErrors = await getMdxAutofixErrors('<div title="a" title="b"></div>\n'.repeat(20), [
         { message: 'Ошибка предпросмотра' },
     ]);
     assert.equal(manyErrors.length, 20);
     assert.ok(manyErrors.some((error) => error.message === 'Ошибка предпросмотра'));
 });
 
-test('исправление синтаксической ошибки передаёт диагностику; подсказки ё не предлагают исправление', () => {
+test('исправление синтаксической ошибки передаёт диагностику; подсказки ё не предлагают исправление', async () => {
     let received;
-    const diagnostics = getMdxDiagnostics('<div>текст</span>\nелка', (error) => { received = error; });
+    const diagnostics = await getMdxDiagnostics('<div>текст</span>\nелка', (error) => { received = error; });
     const syntax = diagnostics.find((item) => item.actions?.some((action) => action.name.includes('Исправить')));
     assert.ok(syntax);
     syntax.actions[0].apply();
@@ -42,5 +70,5 @@ test('исправление синтаксической ошибки пере�
     const hint = diagnostics.find((item) => item.message.startsWith('Возможно:'));
     assert.ok(hint);
     assert.ok(!hint.actions?.length);
-    assert.ok(getMdxDiagnostics('<div>текст</span>')[0].actions === undefined);
+    assert.ok((await getMdxDiagnostics('<div>текст</span>'))[0].actions === undefined);
 });

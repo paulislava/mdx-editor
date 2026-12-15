@@ -202,6 +202,100 @@ test('the source editor uses the active theme and keeps the mode button accessib
     }
 });
 
+test('fullscreen keeps the same editor instance and puts its control after preview', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '# Заголовок', visualModeEnabled: true, defaultVisualMode: true,
+            previewUrl: '/storybook', onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const actions = [...container.querySelectorAll('[aria-label="Действия с MDX"] button[data-mdx-toolbar-action]')];
+        const preview = actions.findIndex((button) => button.getAttribute('aria-label') === 'Предпросмотр');
+        const fullscreen = actions[preview + 1];
+        assert.equal(fullscreen.getAttribute('aria-label'), 'Полноэкранный режим');
+        await act(async () => fullscreen.click());
+        const surface = container.querySelector('[data-mdx-fullscreen]');
+        assert.ok(surface.contains(content));
+        assert.equal(getComputedStyle(surface).position, 'fixed');
+        assert.equal(container.querySelector('[data-mdx-visual-content]'), content);
+        await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
+        assert.equal(container.querySelector('[data-mdx-fullscreen]'), null);
+        assert.equal(container.querySelector('[data-mdx-visual-content]'), content);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the errors toolbar opens diagnostics and can fix one or all errors', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '<div title="a" title="b">\n\nТекст</span>';
+    const calls = [];
+    const result = { fixedSource: source, changes: [] };
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true,
+            autoFixAdapter: {
+                async fix(input, errors) { calls.push({ input, errors }); return result; },
+                async fixError(input, error) { calls.push({ input, error }); return result; },
+            },
+            onChange() {},
+        })));
+        const button = container.querySelector('[aria-label="Ошибки MDX"]');
+        assert.ok(button);
+        assert.ok(button.querySelector('svg'));
+        await act(async () => button.click());
+        let dialog = document.querySelector('dialog[open]');
+        const single = dialog.querySelector('ol button');
+        assert.ok(single?.querySelector('svg'));
+        const count = dialog.querySelectorAll('ol li').length;
+        assert.ok(count >= 2);
+        await act(async () => single.click());
+        assert.equal(calls[0].input, source);
+        assert.ok(calls[0].error.message);
+        await act(async () => button.click());
+        dialog = document.querySelector('dialog[open]');
+        await act(async () => [...dialog.querySelectorAll('button')].find(
+            (action) => action.textContent.trim() === 'Исправить все',
+        ).click());
+        assert.equal(calls[1].input, source);
+        assert.equal(calls[1].errors.length, count);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('a manual switch formats source before opening the visual editor', async () => {
+    const source = '##  Заголовок\n\n-  Первый\n';
+    const changes = [];
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    function Field() {
+        const [value, setValue] = React.useState(source);
+        return React.createElement(Editor, {
+            name: 'MDX', value, visualModeEnabled: true,
+            onChange: ({ target }) => { changes.push(target.value); setValue(target.value); },
+        });
+    }
+    try {
+        await act(async () => root.render(React.createElement(Field)));
+        await act(async () => container.querySelector('[aria-label="Визуальный режим"]').click());
+        const content = await waitForContent(container);
+        assert.deepEqual(changes, ['## Заголовок\n\n* Первый\n']);
+        assert.equal(content.querySelector('h2').textContent, 'Заголовок', content.innerHTML);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('an explicit visual default opens formatted content and only manual switches report a preference', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -806,6 +900,13 @@ test('settings buttons open the correct nested or inline component without foldi
         const badgeSettings = content.querySelector('button[aria-label="Настройки компонента Badge"]');
         assert.ok(panelSettings && badgeSettings);
         assert.ok(badgeSettings.closest('p'));
+        const header = panelSettings.parentElement;
+        assert.equal(header, fold.parentElement);
+        assert.equal(getComputedStyle(header).alignItems, 'stretch');
+        assert.equal(parseFloat(getComputedStyle(header).gap), 0);
+        assert.match(getComputedStyle(panelSettings).getPropertyValue('border-inline-start'), /^1px solid/);
+        assert.equal(getComputedStyle(panelSettings).borderWidth, '0px');
+        assert.equal(getComputedStyle(header.nextElementSibling).marginBlockStart, '0.35em');
         await act(async () => panelSettings.click());
         const dialog = document.querySelector('dialog[open]');
         assert.equal(dialog.querySelector('h2').textContent, 'Атрибуты компонента Panel');
@@ -814,6 +915,54 @@ test('settings buttons open the correct nested or inline component without foldi
         await act(async () => badgeSettings.click());
         assert.equal(document.querySelector('dialog[open] h2').textContent, 'Атрибуты компонента Badge');
         assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('only the parents of the focused JSX component have colored outlines', async () => {
+    const source = '<Grid>\n\n<Cell>\n\n<Banner>Данные</Banner>\n\n</Cell>\n\n<Cell>Сосед</Cell>\n\n</Grid>';
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const groups = [...content.querySelectorAll('[data-mdx-component]')];
+        const editor = content.editor;
+        let bannerText;
+        editor.state.doc.descendants((node, pos) => { if (node.text === 'Данные') bannerText = pos + 1; });
+        await act(async () => editor.commands.setTextSelection(bannerText));
+        assert.deepEqual(groups.map((group) => group.getAttribute('data-mdx-parent-level')), ['2', '1', null, null]);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('inline components with content line breaks occupy the full row', async () => {
+    const source = 'Текст <span>одна строка</span> дальше <h2>Первая<br />вторая</h2> и <Badge>текст\nпродолжение</Badge>.';
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const multiline = content.querySelector('[aria-label="Свернуть h2"]').closest('[data-mdx-component]');
+        const inline = content.querySelector('[aria-label="Свернуть span"]').closest('[data-mdx-component]');
+        const literal = content.querySelector('[aria-label="Свернуть Badge"]').closest('[data-mdx-component]');
+        assert.equal(multiline.hasAttribute('data-mdx-multiline'), true);
+        assert.equal(getComputedStyle(multiline).width, '100%');
+        assert.equal(inline.hasAttribute('data-mdx-multiline'), false);
+        assert.equal(literal.hasAttribute('data-mdx-multiline'), true);
+        assert.ok(content.querySelector('[data-mdx-multiline] [data-mdx-component-content] br'));
     } finally {
         await act(async () => root.unmount());
         container.remove();

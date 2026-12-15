@@ -3,7 +3,7 @@ import { Code } from '@tiptap/extension-code';
 import { StarterKit } from '@tiptap/starter-kit';
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model';
-import type { NodeViewConstructor } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type NodeViewConstructor } from '@tiptap/pm/view';
 
 const source = Extension.create({
     name: 'mdxSourceRanges',
@@ -157,6 +157,16 @@ function component(inline: boolean) {
 
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
+
+                    if (inline) {
+                        let multiline = /[\r\n]/.test(currentNode.textContent);
+                        currentNode.descendants((child) => {
+                            if (child.type.name === 'hardBreak') multiline = true;
+
+                            return !multiline;
+                        });
+                        dom.toggleAttribute('data-mdx-multiline', multiline);
+                    }
                     const attributeCount = currentNode.attrs.attributeCount as number;
                     text.data = label;
                     count.hidden = !attributeCount;
@@ -401,12 +411,51 @@ const isolatedHardBreak = Extension.create({
     },
 });
 
+const parentOutlines = Extension.create({
+    name: 'mdxParentOutlines',
+    addProseMirrorPlugins() {
+        const hues = [248, 198, 154, 36, 328, 278];
+
+        return [
+            new Plugin({
+                props: {
+                    decorations({ doc, selection }) {
+                        const { $from, to } = selection;
+                        const result: Decoration[] = [];
+                        // A node selection resolves before the selected node. A text cursor resolves inside it.
+                        let needsCurrent = !(selection instanceof NodeSelection);
+                        for (let depth = $from.sharedDepth(to); depth > 0; depth -= 1) {
+                            const node = $from.node(depth);
+
+                            if (node.type.name === 'mdxComponent' || node.type.name === 'mdxInlineComponent') {
+                                if (needsCurrent) needsCurrent = false;
+                                else {
+                                    const start = $from.before(depth);
+                                    result.push(
+                                        Decoration.node(start, start + node.nodeSize, {
+                                            'data-mdx-parent-level': String(result.length + 1),
+                                            style: `--mdx-parent-hue: ${hues[result.length % hues.length]}`,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+
+                        return DecorationSet.create(doc, result);
+                    },
+                },
+            }),
+        ];
+    },
+});
+
 export const visualExtensions: Extensions = [
     StarterKit.configure({ code: false, link: { openOnClick: false, autolink: false, linkOnPaste: false } }),
     isolatedHardBreak,
     Code.extend({ excludes: '' }),
     source,
     sourceSpan,
+    parentOutlines,
     headingAnnotation,
     component(false),
     component(true),

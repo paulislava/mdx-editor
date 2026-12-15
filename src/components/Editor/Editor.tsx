@@ -8,7 +8,7 @@ import { ReactCodeMirrorRef } from '@uiw/react-codemirror';
 
 import formatText, { formatMdx } from '../../utils/format';
 import completions from '../../utils/completions';
-import mdxLinter, { getMdxAutofixErrors } from '../../utils/mdxLinter';
+import mdxLinter, { getMdxAutofixErrors, getMdxErrors } from '../../utils/mdxLinter';
 import { createAutoFixAdapter } from '../../utils/autoFixAdapter';
 import { componentAttributes } from '../../utils/componentManifest';
 import { createFragmentReference } from '../../utils/fragmentMarker';
@@ -24,7 +24,7 @@ import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
 import { VisualEditor } from '../VisualEditor/VisualEditor';
 
 import { ActionTooltip } from './ActionTooltip';
-import { EditorErrorDialog } from './EditorErrorDialog';
+import { EditorDialog, EditorErrorDialog } from './EditorErrorDialog';
 import { ActionIcon } from './ActionIcon';
 import * as S from './Editor.styled';
 import { EditorProps, Fragment } from './Editor.types';
@@ -43,6 +43,7 @@ const EditorInner: FC<EditorProps> = ({
     autoFixAdapter: customAdapter,
     onAutoFixError,
     renderAutoFixError,
+    renderErrorsDialog,
     visualModeEnabled = false,
     defaultVisualMode = false,
     onVisualModeChange,
@@ -69,8 +70,38 @@ const EditorInner: FC<EditorProps> = ({
 
     const ref = useRef<ReactCodeMirrorRef>(null);
     const previewRef = useRef<HTMLIFrameElement>(null);
+    const [fullscreen, setFullscreen] = useState(false);
+    useEffect(() => {
+        if (!fullscreen) return undefined;
+        const handleEscape = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+
+            if (event.target instanceof Element && event.target.closest('dialog, [role="dialog"], [role="listbox"]')) {
+                return;
+            }
+            setFullscreen(false);
+        };
+        document.addEventListener('keydown', handleEscape);
+
+        return () => document.removeEventListener('keydown', handleEscape);
+    }, [fullscreen]);
     const [visualMode, setVisualMode] = useState<boolean>();
+    const [isOpeningVisual, setIsOpeningVisual] = useState(false);
+    const visualOpening = useRef<object | null>(null);
+    const latestSource = useRef(value);
+    latestSource.current = value;
+    useLayoutEffect(
+        () => () => {
+            visualOpening.current = null;
+        },
+        [],
+    );
     const [visualError, setVisualError] = useState<string | null>(null);
+    const [errorsOpen, setErrorsOpen] = useState(false);
+    const [diagnostics, setDiagnostics] = useState<{
+        value: typeof value;
+        errors: Awaited<ReturnType<typeof getMdxErrors>>;
+    }>();
     const [showFixDetails, setShowFixDetails] = useState(false);
     const [fragmentInsertion, setFragmentInsertion] = useState<{ id: string }>();
     const [attributeCheck, setAttributeCheck] = useState<{
@@ -214,10 +245,23 @@ const EditorInner: FC<EditorProps> = ({
         previewUrl,
         expansion,
     );
-    const hasMdxErrors = useMemo(
-        () => !!adapter && getMdxAutofixErrors(value ?? '', renderErrors).length > 0,
-        [adapter, value, renderErrors],
-    );
+    useEffect(() => {
+        let active = true;
+        getMdxErrors(value ?? '', renderErrors).then(
+            (errors) => {
+                if (active) setDiagnostics({ value, errors });
+            },
+            () => {
+                if (active) setDiagnostics(undefined);
+            },
+        );
+
+        return () => {
+            active = false;
+        };
+    }, [value, renderErrors]);
+    const currentErrors = diagnostics?.value === value ? diagnostics?.errors ?? [] : [];
+    const hasMdxErrors = currentErrors.length > 0;
 
     const [extraTags, nestedAttributes] = useMemo(() => {
         if (!components) {
@@ -278,13 +322,65 @@ const EditorInner: FC<EditorProps> = ({
         }
     }, [onEditorChange, value, isFixing, disabled]);
 
-    const autoFixHandler = useCallback(() => {
+    const toggleVisualMode = async () => {
+        if (visualOpening.current) return;
+        const nextMode = !isVisual;
+        setVisualError(null);
+
+        if (nextMode && value && !disabled) {
+            const request = {};
+            visualOpening.current = request;
+            const code = ref.current?.view?.state.doc.toString();
+            setIsOpeningVisual(true);
+
+            let formatted = value;
+            try {
+                const { parseVisualMdx, stringifyVisualMdx } = await import(
+                    '@paulislava/mdx-editor-frontend/visual-parser'
+                );
+                const tree = parseVisualMdx(value);
+                const candidate = stringifyVisualMdx(tree);
+                const ending = value.match(/[\r\n]*$/)?.[0] ?? '';
+                const newline = value.includes('\r\n') ? '\r\n' : '\n';
+                const result = normalizeLineBreaks(candidate).replace(/\n+$/, '').replace(/\n/g, newline) + ending;
+
+                if (result !== value) {
+                    const semanticTree = (node: typeof tree) =>
+                        JSON.stringify(node, (key, part) => (key === 'position' || key === 'data' ? undefined : part));
+
+                    if (semanticTree(tree) === semanticTree(parseVisualMdx(result))) formatted = result;
+                }
+            } catch {
+                // Still try the original source in the visual editor.
+            }
+
+            if (visualOpening.current !== request) return;
+            visualOpening.current = null;
+            setIsOpeningVisual(false);
+
+            if (
+                formatted !== value &&
+                latestSource.current === value &&
+                ref.current?.view?.state.doc.toString() === code
+            ) {
+                onEditorChange(formatted);
+            }
+        }
+        setVisualMode(nextMode);
+        onVisualModeChange?.(nextMode);
+    };
+
+    const autoFixHandler = useCallback(async () => {
         if (adapter && !isFixing && !disabled) {
             const source = ref.current?.view?.state.doc.toString() ?? value ?? '';
             setShowFixDetails(false);
-            fixAll(getMdxAutofixErrors(source, renderErrors)).then((applied) => {
-                if (applied) setShowFixDetails(true);
-            });
+            const errors = await getMdxAutofixErrors(source, renderErrors).catch(() => []);
+
+            if (latestSource.current !== value || (ref.current?.view?.state.doc.toString() ?? value ?? '') !== source) {
+                return;
+            }
+
+            if (await fixAll(errors)) setShowFixDetails(true);
         }
     }, [adapter, isFixing, disabled, fixAll, renderErrors, value]);
 
@@ -473,11 +569,26 @@ const EditorInner: FC<EditorProps> = ({
 
     const autoFixLabel = isFixing ? 'Исправление…' : 'Исправить';
     const autoFixIcon = isFixing ? <S.ActionSpinner aria-hidden="true" /> : <ActionIcon name="fix" />;
+    const fullscreenLabel = fullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим';
+    const errorsDialog = {
+        errors: currentErrors,
+        canFix: !!adapter && !isFixing && !disabled,
+        fixIcon: <ActionIcon name="fix" />,
+        onFix: (error: (typeof currentErrors)[number]) => {
+            setErrorsOpen(false);
+            fixError(error);
+        },
+        onFixAll: () => {
+            setErrorsOpen(false);
+            autoFixHandler();
+        },
+        onClose: () => setErrorsOpen(false),
+    };
 
     return (
-        <S.Container>
+        <S.Container $fullscreen={fullscreen} data-mdx-fullscreen={fullscreen ? '' : undefined}>
             <S.Label htmlFor={name}>{label}</S.Label>
-            <S.Buttons $aligned={visualModeEnabled} $flush={isVisual}>
+            <S.Buttons $aligned={visualModeEnabled} $flush={isVisual} data-mdx-toolbar="">
                 <S.ButtonsGroup>
                     {visualModeEnabled && (
                         <ActionTooltip text="Визуальный режим">
@@ -486,12 +597,9 @@ const EditorInner: FC<EditorProps> = ({
                                 aria-label="Визуальный режим"
                                 aria-pressed={isVisual}
                                 title="Визуальный режим"
-                                disabled={isFixing}
-                                onClick={() => {
-                                    setVisualError(null);
-                                    setVisualMode(!isVisual);
-                                    onVisualModeChange?.(!isVisual);
-                                }}
+                                disabled={isFixing || isOpeningVisual}
+                                aria-busy={isOpeningVisual}
+                                onClick={toggleVisualMode}
                             >
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                     <rect
@@ -615,6 +723,19 @@ const EditorInner: FC<EditorProps> = ({
                     role={visualModeEnabled ? 'group' : undefined}
                     aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
                 >
+                    <ActionTooltip text={hasMdxErrors ? `Ошибки MDX (${currentErrors.length})` : 'Ошибки MDX'}>
+                        <S.BigActionButton
+                            as="button"
+                            type="button"
+                            aria-label="Ошибки MDX"
+                            aria-haspopup="dialog"
+                            aria-expanded={errorsOpen}
+                            onClick={() => setErrorsOpen(true)}
+                            $compact
+                        >
+                            <ActionIcon name="error" />
+                        </S.BigActionButton>
+                    </ActionTooltip>
                     {adapter && (
                         <ActionTooltip text="Исправить MDX · Ctrl/⌘+Shift+F">
                             <S.BigActionButton
@@ -661,9 +782,58 @@ const EditorInner: FC<EditorProps> = ({
                         iframeRef={previewRef}
                         compact={visualModeEnabled}
                     />
+                    <ActionTooltip text={fullscreenLabel}>
+                        <S.BigActionButton
+                            as="button"
+                            type="button"
+                            aria-label={fullscreenLabel}
+                            aria-pressed={fullscreen}
+                            onClick={() => setFullscreen((active) => !active)}
+                            $compact
+                        >
+                            <ActionIcon name={fullscreen ? 'exitFullscreen' : 'fullscreen'} />
+                        </S.BigActionButton>
+                    </ActionTooltip>
                     {toolbarActions}
                 </S.ButtonsGroup>
             </S.Buttons>
+
+            {errorsOpen &&
+                (renderErrorsDialog ? (
+                    renderErrorsDialog(errorsDialog)
+                ) : (
+                    <EditorDialog title="Ошибки MDX" onClose={errorsDialog.onClose}>
+                        {currentErrors.length ? (
+                            <ol>
+                                {currentErrors.map((error) => (
+                                    <li key={JSON.stringify(error)}>
+                                        {error.line && `Строка ${error.line}. `}
+                                        {error.message}
+                                        {errorsDialog.canFix && (
+                                            <button
+                                                type="button"
+                                                aria-label="Исправить"
+                                                onClick={() => errorsDialog.onFix(error)}
+                                            >
+                                                {errorsDialog.fixIcon}
+                                            </button>
+                                        )}
+                                    </li>
+                                ))}
+                            </ol>
+                        ) : (
+                            <p>Ошибок нет</p>
+                        )}
+                        {errorsDialog.canFix && (
+                            <button type="button" disabled={!currentErrors.length} onClick={errorsDialog.onFixAll}>
+                                Исправить все
+                            </button>
+                        )}
+                        <button type="button" onClick={errorsDialog.onClose}>
+                            Закрыть
+                        </button>
+                    </EditorDialog>
+                ))}
 
             {autoFixError && renderAutoFixError?.(autoFixError, dismissError)}
             {autoFixError && !renderAutoFixError && (

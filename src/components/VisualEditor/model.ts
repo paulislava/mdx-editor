@@ -123,6 +123,7 @@ const inlineMarks: Record<string, string> = {
 };
 
 const jsxMarks: Record<string, string> = { u: 'underline', strong: 'bold', em: 'italic', del: 'strike' };
+const schema = getSchema(visualExtensions);
 
 function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
     const { source, blocks, spans, components } = context;
@@ -329,6 +330,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         children: VisualMdxNode[] = [],
         requireParagraph = false,
         matchFragments = false,
+        renderBlock = block,
     ): JSONContent[] {
         const content: JSONContent[] = [];
         const bareBreak = (node: VisualMdxNode) =>
@@ -366,7 +368,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 );
                 index = best.end;
             } else if (!bareBreak(first)) {
-                content.push(block(first));
+                content.push(renderBlock(first));
             } else {
                 const breaks: JSONContent[] = [{ type: 'hardBreak' }];
                 let last = first;
@@ -481,7 +483,36 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         }
     }
 
-    return { type: 'doc', content: blockChildren(root.children, !root.children?.length, true) };
+    function preserveUnsupportedBlock(ast: VisualMdxNode): JSONContent {
+        const previousBlocks = blocks.size;
+        const previousSpans = spans.size;
+        try {
+            const result = block(ast);
+            const node = schema.nodeFromJSON(result);
+
+            if (!schema.topNodeType.contentMatch.matchType(node.type)) return unsupported(ast.type);
+            node.check();
+            checkFormatting(result);
+
+            return result;
+        } catch (error) {
+            const offsets = position(ast);
+
+            if (!offsets || offsets.start < 0 || offsets.end > source.length || offsets.start >= offsets.end) {
+                throw error;
+            }
+            // Discard positions registered while projecting the replaced subtree.
+            for (let id = blocks.size; id > previousBlocks; id -= 1) blocks.delete(id);
+            for (let id = spans.size; id > previousSpans; id -= 1) spans.delete(id);
+
+            return opaque(ast, false, ast.name || 'Блок MDX');
+        }
+    }
+
+    return {
+        type: 'doc',
+        content: blockChildren(root.children, !root.children?.length, true, preserveUnsupportedBlock),
+    };
 }
 
 const protectedTypes = new Set([
@@ -563,8 +594,6 @@ function semanticDocument(node: JSONContent): JSONContent {
         content: content.length ? content : undefined,
     };
 }
-
-const schema = getSchema(visualExtensions);
 
 export async function createVisualSession(
     source: string,

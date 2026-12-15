@@ -46,6 +46,8 @@ test('атрибуты без метаданных и spread доступны д
         const custom = element.querySelector('[aria-label="Исходный текст: custom"]');
         const spread = element.querySelector('[aria-label="Исходный текст: ...#1"]');
         assert.ok(custom && spread);
+        assert.ok(custom.classList.contains('cm-lineWrapping'));
+        assert.ok(element.querySelector('[aria-label="Открывающий тег компонента"] .cm-lineWrapping'));
         await change(custom, '{broken(');
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 20)); });
         assert.equal(applied, undefined); assert.equal(editorText(custom), '{broken('); assert.ok(element.querySelector('[role="alert"]'));
@@ -70,6 +72,7 @@ test('перечисления и добавление атрибута испо
         await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
             draft, attributeDefinitions, onApply: async () => {}, onClose() {},
             controls: {
+                tooltip: ({ text, children }) => React.createElement('span', { 'data-tooltip': text }, children),
                 add: ({ label, options, onChange }) => React.createElement('button', {
                     type: 'button', role: 'combobox', 'aria-label': label,
                     onClick: () => onChange(options.at(-1).value),
@@ -86,6 +89,10 @@ test('перечисления и добавление атрибута испо
         assert.equal(container.querySelector('select'), null);
         await React.act(async () => add.click());
         assert.ok(container.querySelector('input[type="checkbox"]'));
+        const flag = container.querySelector('input[aria-label="Флаг: Включено"]');
+        assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить true');
+        await React.act(async () => flag.click());
+        assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить false');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

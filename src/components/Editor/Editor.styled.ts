@@ -2,8 +2,32 @@ import styled, { css, keyframes } from 'styled-components';
 import React, { forwardRef } from 'react';
 import CodeMirrorCore, { type ReactCodeMirrorProps, type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 
-export const Container = styled.div`
+export const Container = styled.div<{ $fullscreen?: boolean }>`
     font-size: 14px;
+
+    ${({ $fullscreen, theme }) =>
+        $fullscreen &&
+        css`
+            position: fixed;
+            z-index: 290;
+            inset: 0;
+            overflow: auto;
+            overscroll-behavior: contain;
+            padding: 0 16px 16px;
+            background: ${theme.colors?.neutral0 || '#fff'};
+
+            > [data-mdx-toolbar] {
+                position: sticky;
+                z-index: 1;
+                top: 0;
+                padding-top: 12px;
+                background: ${theme.colors?.neutral0 || '#fff'};
+            }
+
+            :is(.cm-editor, .tiptap) {
+                min-height: calc(100dvh - 120px);
+            }
+        `}
 
     && :is(button, [role='combobox'], input, select, summary, a):focus-visible,
     && [role='combobox']:focus-within {

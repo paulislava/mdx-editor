@@ -72,6 +72,29 @@ test('правка текста компонента и ячейки табли�
     assert.equal(session.serialize(doc), source.replace('Стена', 'Крыша').replace('старое', 'новое'));
 });
 
+test('блок вне визуальной схемы сохраняется карточкой, а соседний текст остаётся редактируемым', async () => {
+    const input = 'Первый абзац\r\n\r\n>\r\n>\r\n\r\nПоследний абзац\r\n';
+    const session = await open(input);
+    const doc = structuredClone(session.content);
+    assert.ok(nodes(doc).some((node) => node.type === 'mdxBlock' && node.attrs.raw === '>\r\n>'));
+    assert.equal(session.serialize(doc), input);
+    edit(doc, 'Последний абзац', 'Новый абзац');
+    assert.equal(session.serialize(doc), input.replace('Последний абзац', 'Новый абзац'));
+});
+
+test('правка текста внутри вложенного h2 сохраняет перенос и вложенные теги', async () => {
+    for (const heading of [
+        '<h2>70+ миллионов<br />пользователей</h2>',
+        '<h2>\n\n70+ миллионов<br />\n\nпользователей\n\n</h2>',
+    ]) {
+        const input = '<Grid>\n\n<Cell width={5} left={2}>\n\n' + heading + '\n\n</Cell>\n\n</Grid>';
+        const session = await open(input);
+        const doc = structuredClone(session.content);
+        edit(doc, 'миллионов', 'миллиона');
+        assert.equal(session.serialize(doc), input.replace('миллионов', 'миллиона'));
+    }
+});
+
 test('изменение вложенного текста не меняет атрибуты, комментарии и соседние разметки', async () => {
     const input = 'Перед <Card a={foo({ value: ">" })} title=\'x\'>a &amp; старое <Badge/> b</Card> и __текст__.\n';
     const session = await open(input);

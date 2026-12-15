@@ -131,6 +131,15 @@ export type AttributeApplyProps = { disabled: boolean; onClick(): void };
 
 export type AttributeDiscardProps = { onCancel(): void; onDiscard(): void };
 
+export type MdxErrorsDialogProps = {
+    errors: MdxRenderError[];
+    canFix: boolean;
+    fixIcon: ReactElement;
+    onFix(error: MdxRenderError): void;
+    onFixAll(): void;
+    onClose(): void;
+};
+
 export type AttributeControls = {
     confirmDiscard?(props: AttributeDiscardProps): ReactNode;
     apply?(props: AttributeApplyProps): ReactNode;
@@ -155,6 +164,7 @@ export interface EditorProps extends EditorFieldProps {
     autoFixAdapter?: AutoFixAdapter;
     onAutoFixError?: (error: Error) => void;
     renderAutoFixError?: (message: string, dismiss: () => void) => ReactNode;
+    renderErrorsDialog?: (props: MdxErrorsDialogProps) => ReactNode;
     visualModeEnabled?: boolean;
     defaultVisualMode?: boolean;
     onVisualModeChange?: (enabled: boolean) => void;

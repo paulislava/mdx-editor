@@ -51,8 +51,12 @@ const Draft = styled.div`
     .mdx-attribute-row {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        align-items: end;
-        gap: 8px;
+        align-items: center;
+        gap: 4px 8px;
+    }
+
+    .mdx-attribute-label {
+        grid-column: 1 / -1;
     }
 
     && .mdx-attribute-name {
@@ -105,6 +109,10 @@ const Draft = styled.div`
         overflow: auto;
         border: 1px solid var(--mdx-border);
         border-radius: 4px;
+    }
+
+    .mdx-attribute-opening-editor {
+        margin: 0;
     }
 `;
 
@@ -183,6 +191,7 @@ function AttributeValueEditor({
     const extensions = useMemo(
         () => [
             EditorView.contentAttributes.of({ 'aria-label': label }),
+            EditorView.lineWrapping,
             valueHighlighting,
             ...(jsonMode ? jsonExtensions : language ? [language] : []),
         ],
@@ -379,6 +388,7 @@ export function VisualAttributesEditor({
     const extensions = useMemo(
         () => [
             ...(language ? [language] : []),
+            EditorView.lineWrapping,
             keymap.of([{ key: 'Mod-k', run: startCompletion }]),
             linter(
                 (view) =>
@@ -691,7 +701,7 @@ export function VisualAttributesEditor({
 
                         return (
                             <div key={field.name} className="mdx-attribute-row">
-                                <div>
+                                <div className="mdx-attribute-label">
                                     {isAttributeName(field.name) ? (
                                         <input
                                             className="mdx-attribute-name"
@@ -712,6 +722,8 @@ export function VisualAttributesEditor({
                                     ) : (
                                         <span>{label}</span>
                                     )}
+                                </div>
+                                <div>
                                     {showRaw ? (
                                         <AttributeValueEditor
                                             label={rawLabel}
@@ -733,22 +745,24 @@ export function VisualAttributesEditor({
                                 </div>
                                 <div className="mdx-attribute-actions">
                                     {isAttributeName(field.name) && (
-                                        <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
-                                            {controls?.checkbox ? (
-                                                controls.checkbox(flagCheckbox)
-                                            ) : (
-                                                <input
-                                                    type="checkbox"
-                                                    ref={(input) => {
-                                                        if (input) input.indeterminate = flagCheckbox.indeterminate;
-                                                    }}
-                                                    aria-label={flagLabel}
-                                                    checked={flagCheckbox.checked}
-                                                    disabled={applying}
-                                                    onChange={flagCheckbox.onChange}
-                                                />
-                                            )}
-                                        </span>
+                                        <Tooltip text={flag === true ? 'Установить false' : 'Установить true'}>
+                                            <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
+                                                {controls?.checkbox ? (
+                                                    controls.checkbox(flagCheckbox)
+                                                ) : (
+                                                    <input
+                                                        type="checkbox"
+                                                        ref={(input) => {
+                                                            if (input) input.indeterminate = flagCheckbox.indeterminate;
+                                                        }}
+                                                        aria-label={flagLabel}
+                                                        checked={flagCheckbox.checked}
+                                                        disabled={applying}
+                                                        onChange={flagCheckbox.onChange}
+                                                    />
+                                                )}
+                                            </span>
+                                        </Tooltip>
                                     )}
                                     {control && !field.complex && (
                                         <Tooltip text={toggleLabel}>
@@ -789,6 +803,7 @@ export function VisualAttributesEditor({
                     />
                 </div>
                 <CodeMirror
+                    className="mdx-attribute-opening-editor"
                     aria-label="Открывающий тег компонента"
                     value={value}
                     readOnly={applying}

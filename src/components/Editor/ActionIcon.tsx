@@ -1,6 +1,9 @@
 import React from 'react';
 
 const paths = {
+    error: 'M12 8v5m0 3h.01M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z',
+    fullscreen: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
+    exitFullscreen: 'M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5',
     fix: 'M12 2.5c.65 4.25 2.75 6.35 7 7-4.25.65-6.35 2.75-7 7-.65-4.25-2.75-6.35-7-7 4.25-.65 6.35-2.75 7-7ZM19 15v6m-3-3h6',
     format: 'M4 5h16M4 10h12M4 15h16M4 20h12',
     fragments: 'M9 5h11v11M4 9h12v11H4zM7 13h6m-6 3h4',
