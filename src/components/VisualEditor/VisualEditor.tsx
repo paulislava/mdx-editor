@@ -33,6 +33,7 @@ import { ComponentPicker } from './ComponentPicker';
 import {
     resolveVisualDiagnosticTargets,
     revealVisualDiagnostic,
+    type VisualDiagnosticTarget,
     setVisualDiagnostics,
     visualDiagnosticsExtension,
 } from './diagnostics';
@@ -48,7 +49,8 @@ type Props = {
     readOnly: boolean;
     onChange(source: string): void;
     onImportError(message: string): void;
-    onAttributeApplied?(before: string, after: string): void;
+    validateAttributeCandidate?(before: string, after: string, signal: AbortSignal): Promise<MdxRenderError[]>;
+    onApplyAttributeSource?(source: string): void;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
     attributeControls?: EditorProps['attributeControls'];
     attributeLanguage?: Extension;
@@ -59,7 +61,8 @@ type Props = {
     fragmentInsertion?: FragmentInsertion;
     fragmentPositionReader?: React.MutableRefObject<(() => number | undefined) | undefined>;
     onFragmentHandled?(): void;
-    renderErrors: MdxRenderError[];
+    renderErrors?: MdxRenderError[];
+    renderErrorsCurrent: boolean;
     initialCursor?: SourceCursor;
     cursorReader?: React.MutableRefObject<(() => SourceCursor | undefined) | undefined>;
 };
@@ -734,11 +737,13 @@ function VisualDocument({
     initialCursor,
     cursorReader,
     renderErrors,
+    renderErrorsCurrent,
     fragmentInsertion,
     fragmentPositionReader,
     onFragmentHandled,
     onChange,
-    onAttributeApplied,
+    validateAttributeCandidate,
+    onApplyAttributeSource,
 }: {
     name: string;
     labelId?: string;
@@ -750,14 +755,16 @@ function VisualDocument({
     components?: MdxComponents | null;
     componentsLoading?: boolean;
     sourceValue: string;
-    renderErrors: MdxRenderError[];
+    renderErrors?: MdxRenderError[];
+    renderErrorsCurrent: boolean;
     initialCursor?: SourceCursor;
     cursorReader?: React.MutableRefObject<(() => SourceCursor | undefined) | undefined>;
     fragmentInsertion?: FragmentInsertion;
     fragmentPositionReader: Props['fragmentPositionReader'];
     onFragmentHandled?(): void;
     onChange(source: string): void;
-    onAttributeApplied: Props['onAttributeApplied'];
+    validateAttributeCandidate: Props['validateAttributeCandidate'];
+    onApplyAttributeSource: Props['onApplyAttributeSource'];
 }) {
     const [error, setError] = useState<string | null>(null);
     const [pickerOpen, setPickerOpen] = useState(false);
@@ -1021,27 +1028,30 @@ function VisualDocument({
 
     const observedDocument = useEditorState({
         editor,
-        selector: ({ editor: current }) => (renderErrors.length ? current?.state.doc : undefined),
+        selector: ({ editor: current }) =>
+            renderErrorsCurrent && renderErrors?.length ? current?.state.doc : undefined,
         equalityFn: (before, after) => before === after,
     });
     const diagnosticDocument = observedDocument ?? editor?.state.doc;
-    const diagnosticTargets = useMemo(() => {
-        if (!editor || !diagnosticDocument || !renderErrors.length) return [];
-        let projected;
+    const resolvedTargets = useMemo(() => {
+        if (!renderErrors?.length) return [];
+
+        if (!renderErrorsCurrent || !editor || !diagnosticDocument) return undefined;
         try {
-            if (session.serialize(editor.getJSON()) === sourceValue) {
-                projected = session.projectDiagnosticSource(sourceValue);
-            }
+            if (session.serialize(diagnosticDocument.toJSON()) !== sourceValue) return undefined;
+            const projected = session.projectDiagnosticSource(sourceValue);
+
+            return resolveVisualDiagnosticTargets(sourceValue, renderErrors, projected, diagnosticDocument);
         } catch {
-            // Diagnostics without a visual range remain available in the list.
+            return undefined;
         }
+    }, [editor, sourceValue, renderErrors, renderErrorsCurrent, session, diagnosticDocument]);
+    const diagnosticTargets: VisualDiagnosticTarget[] =
+        resolvedTargets ?? renderErrors?.map((error) => ({ error })) ?? [];
 
-        return resolveVisualDiagnosticTargets(sourceValue, renderErrors, projected, diagnosticDocument);
-    }, [editor, sourceValue, renderErrors, session, diagnosticDocument]);
-
-    useEffect(() => {
-        if (editor) setVisualDiagnostics(editor, diagnosticTargets);
-    }, [editor, diagnosticTargets]);
+    useLayoutEffect(() => {
+        if (editor && resolvedTargets) setVisualDiagnostics(editor, resolvedTargets);
+    }, [editor, resolvedTargets]);
 
     useEffect(() => {
         if (!editor || !fragmentInsertion || handledFragment.current === fragmentInsertion) return;
@@ -1264,8 +1274,7 @@ function VisualDocument({
             } else result = finalize();
 
             if (result !== reference.source) {
-                editor.view.dispatch(closeHistory(transaction));
-                onAttributeApplied?.(reference.source, result);
+                editor.view.dispatch(closeHistory(transaction.setMeta('skipTrailingNode', true)));
             }
         }
         closeAttributes();
@@ -1323,6 +1332,17 @@ function VisualDocument({
                     componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
                     initialComponentName={attributeEdit.componentName}
                     onClose={closeAttributes}
+                    validatePreview={validateAttributeCandidate}
+                    baseline={attributeEdit.source}
+                    onApplySource={
+                        onApplyAttributeSource &&
+                        ((source) => {
+                            if (session.serialize(editor.getJSON()) !== attributeEdit.source) {
+                                throw new Error('MDX изменился. Откройте настройки заново.');
+                            }
+                            onApplyAttributeSource(source);
+                        })
+                    }
                     onApply={async (source, opening, componentName) => {
                         applyOpening(attributeEdit, source, opening, componentName);
                     }}
@@ -1505,7 +1525,11 @@ function VisualDocument({
                                         <button
                                             type="button"
                                             className="mdx-visual-diagnostic-action"
-                                            onClick={() => revealVisualDiagnostic(editor, target)}
+                                            onClick={() => {
+                                                if (editor.state.doc === diagnosticDocument) {
+                                                    revealVisualDiagnostic(editor, target);
+                                                }
+                                            }}
                                         >
                                             {message}
                                         </button>
@@ -1527,7 +1551,8 @@ export function VisualEditor({
     readOnly,
     onChange,
     onImportError,
-    onAttributeApplied,
+    validateAttributeCandidate,
+    onApplyAttributeSource,
     renderHeadingSelect,
     attributeControls,
     attributeLanguage,
@@ -1539,6 +1564,7 @@ export function VisualEditor({
     renderFragmentAction,
     onFragmentHandled,
     renderErrors,
+    renderErrorsCurrent,
     initialCursor,
     cursorReader,
 }: Props) {
@@ -1594,10 +1620,12 @@ export function VisualEditor({
                         initialCursor={initialCursor}
                         cursorReader={cursorReader}
                         renderErrors={renderErrors}
+                        renderErrorsCurrent={renderErrorsCurrent}
                         fragmentInsertion={fragmentInsertion}
                         fragmentPositionReader={fragmentPositionReader}
                         onFragmentHandled={onFragmentHandled}
-                        onAttributeApplied={onAttributeApplied}
+                        validateAttributeCandidate={validateAttributeCandidate}
+                        onApplyAttributeSource={onApplyAttributeSource}
                         onChange={(source) => {
                             if (source === (lastEmitted.current ?? loaded.source)) return;
                             lastEmitted.current = source;

@@ -296,6 +296,31 @@ export const BigActionButton = styled(ActionButton)<{
         `}
 `;
 
+const errorsCountBounce = keyframes`
+    0%,
+    100% {
+        transform: translateY(0);
+    }
+
+    40% {
+        transform: translateY(-3px);
+    }
+
+    70% {
+        transform: translateY(1px);
+    }
+`;
+
+export const ErrorsCount = styled.span<{ $animate: boolean }>`
+    ${({ $animate }) =>
+        $animate &&
+        css`
+            @media (prefers-reduced-motion: no-preference) {
+                animation: ${errorsCountBounce} 240ms ease-out;
+            }
+        `}
+`;
+
 export const ErrorsButton = styled(BigActionButton)<{ $warningOnly?: boolean }>`
     gap: 6px;
     padding-inline: 8px;

@@ -2,7 +2,7 @@ import type { MdxRenderError } from '../components/Editor/Editor.types';
 
 import { getPreviewOrigin } from './getPreviewOrigin';
 
-const validationTimeout = 20_000;
+const validationTimeout = 5_000;
 let requestNumber = 0;
 
 function isDiagnostic(value: unknown): value is MdxRenderError {
@@ -110,10 +110,12 @@ export function validateAttributePreview(
             window.clearTimeout(timer);
             signal.removeEventListener('abort', abort);
             window.removeEventListener('message', receive);
+            iframe.removeEventListener('error', abort);
             iframe.remove();
         };
         window.addEventListener('message', receive);
         signal.addEventListener('abort', abort, { once: true });
+        iframe.addEventListener('error', abort, { once: true });
         iframe.src = previewUrl;
         document.body.append(iframe);
     });

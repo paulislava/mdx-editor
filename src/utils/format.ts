@@ -3,11 +3,9 @@ import Typograf from 'typograf';
 import { STYLE_TAG } from '../constants';
 
 import Eyo from './eyo/lib/eyo';
-import * as prettier from './prettier/standalone';
-import mdxPlugin from './prettier/markdown';
-import cssPlugin from './prettier/postcss';
-import babelPlugin from './prettier/babel';
-import estreePlugin from './prettier/estree';
+import { formatCss, formatMdx } from './formatMdx';
+
+export { formatMdx } from './formatMdx';
 
 const tp = new Typograf({ locale: ['ru', 'en-US'] });
 tp.enableRule('common/nbsp/afterNumber');
@@ -18,7 +16,7 @@ tp.disableRule('common/space/delBeforePunctuation');
 const TAB_STRING = '  ';
 
 /* eslint-disable */
-const styleRegexp = /<ResponsiveStyle([\w\s!"'\/>:;,?{}#\[\]\.=\-\(\).]*?)\/>/gm;
+const styleRegexp = new RegExp(String.raw`<${STYLE_TAG}([\w\s!"'\/>:;,?{}#\[\]\.=\-\(\).]*?)\/>`, 'gm');
 const attrsRegexp = /\n*(\s*)(.*?)=(("([^"]*?)")|('([^']*?)'))/gm;
 /* eslint-enable */
 
@@ -27,13 +25,6 @@ function prefixStrings(text: string, prefix: string) {
         .split('\n')
         .map((line) => (line === '' ? TAB_STRING : `${prefix}${line}`))
         .join('\n');
-}
-
-export function formatMdx(source: string): Promise<string> {
-    return prettier.format(source, {
-        parser: 'mdx',
-        plugins: [babelPlugin, estreePlugin, mdxPlugin],
-    });
 }
 
 async function formatHTML(html: string) {
@@ -58,13 +49,7 @@ async function formatHTML(html: string) {
 
             if (attrContent) {
                 // eslint-disable-next-line no-await-in-loop
-                const formattedCss = await prettier
-                    .format(attrContent, {
-                        parser: 'css',
-                        singleQuote: true,
-                        plugins: [cssPlugin],
-                    })
-                    .catch(() => attrContent);
+                const formattedCss = await formatCss(attrContent).catch(() => attrContent);
                 attrValue = `="\n${prefixStrings(formattedCss, space + TAB_STRING)}"`;
             }
 

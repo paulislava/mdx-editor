@@ -177,13 +177,17 @@ export async function readAttributeFields(
         attr,
         name: attr.type === 'mdxJsxExpressionAttribute' ? `...#${++spread}` : attr.name,
     }));
-    const named = new Map(
+    const known = new Map(
         definitions
             .filter((definition) => definition.name !== GRAPHQL_TYPENAME)
             .map((definition) => [definition.name, definition]),
     );
+    const named = new Map<string, AttributeDefinition>();
     entries.forEach(({ name }) => {
-        if (name && !named.has(name)) named.set(name, { name });
+        if (name && !named.has(name)) named.set(name, known.get(name) ?? { name });
+    });
+    known.forEach((definition, name) => {
+        if (!named.has(name)) named.set(name, definition);
     });
 
     return Array.from(named.values(), (definition) => {
@@ -246,11 +250,11 @@ export function renameAttribute(field: AttributeField, name: string): string {
     return name + (field.raw?.slice(field.name.length) ?? '');
 }
 
-function quoteAttributeString(value: string): string {
+export function quoteAttributeString(value: string): string {
     return `"${value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/\r/g, '&#13;').replace(/\n/g, '&#10;')}"`;
 }
 
-export async function formatRawAttribute(name: string, raw: string): Promise<string> {
+export async function formatRawAttribute(name: string, raw: string, forPreview = false): Promise<string> {
     if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
 
     const value = raw.trim();
@@ -266,6 +270,8 @@ export async function formatRawAttribute(name: string, raw: string): Promise<str
         expression = quoteAttributeString(raw);
     }
     const replacement = `${name}=${expression}`;
+
+    if (forPreview) return replacement;
     const [attribute, extra] = await parseOpening(`<Component ${replacement} />`);
 
     if (extra || attribute?.name !== name) throw new Error(`Укажите одно JSX-значение для ${name}`);
@@ -273,10 +279,14 @@ export async function formatRawAttribute(name: string, raw: string): Promise<str
     return replacement;
 }
 
-export async function insertRawAttributes(opening: string, entries: { name: string; raw: string }[]): Promise<string> {
+export async function insertRawAttributes(
+    opening: string,
+    entries: { name: string; raw: string }[],
+    forPreview = false,
+): Promise<string> {
     if (!entries.length) return opening;
 
-    const attributes = await Promise.all(entries.map(({ name, raw }) => formatRawAttribute(name, raw)));
+    const attributes = await Promise.all(entries.map(({ name, raw }) => formatRawAttribute(name, raw, forPreview)));
 
     return appendAttribute(opening, attributes.join(' '));
 }

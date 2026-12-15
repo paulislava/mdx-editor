@@ -140,6 +140,13 @@ export type AttributeApplyProps = { disabled: boolean; hasFieldErrors?: boolean;
 
 export type AttributeDiscardProps = { onCancel(): void; onDiscard(): void };
 
+export type AttributeValidationProps = {
+    errors: MdxRenderError[];
+    sourceMode: boolean;
+    onCancel(): void;
+    onContinue(): void;
+};
+
 export type LinkActionsProps = { onClose(): void; onRemove?(): void };
 
 export type MdxErrorsDialogProps = {
@@ -158,6 +165,7 @@ export type AttributeControls = {
     componentPicker?(props: Pick<AttributeSelectProps, 'options' | 'onChange'>): ReactNode;
     linkActions?(props: LinkActionsProps): ReactNode;
     confirmDiscard?(props: AttributeDiscardProps): ReactNode;
+    confirmValidation?(props: AttributeValidationProps): ReactNode;
     apply?(props: AttributeApplyProps): ReactNode;
     input?(props: AttributeInputProps): ReactNode;
     tooltip?(props: AttributeTooltipProps): ReactNode;

@@ -33,7 +33,7 @@ import { ActionIcon } from './ActionIcon';
 import { LinkDialog } from './LinkDialog';
 import { createSourceLinkEdit, type LinkEdit } from './linkSource';
 import * as S from './Editor.styled';
-import { EditorProps, Fragment } from './Editor.types';
+import { EditorProps, Fragment, MdxRenderError } from './Editor.types';
 
 const EditorInner: FC<EditorProps> = ({
     onChange,
@@ -57,8 +57,6 @@ const EditorInner: FC<EditorProps> = ({
     onVisualModeChange,
     visualLabelId,
     attributeControls,
-    attributePreviewKey,
-    onAttributePreviewError,
     renderHeadingSelect,
     keys,
 }) => {
@@ -123,21 +121,15 @@ const EditorInner: FC<EditorProps> = ({
     const [sourceLinkError, setSourceLinkError] = useState<string>();
     const [diagnostics, setDiagnostics] = useState<{
         value: typeof value;
+        previewUrl?: string;
+        renderErrors: MdxRenderError[];
         errors: Awaited<ReturnType<typeof getMdxErrors>>;
+        countAnimation: number;
     }>();
     const [showFixDetails, setShowFixDetails] = useState(false);
     const [fragmentInsertion, setFragmentInsertion] = useState<FragmentInsertion>();
     const pendingFragmentPosition = useRef<number>();
     const visualFragmentPosition = useRef<() => number | undefined>();
-    const [attributeCheck, setAttributeCheck] = useState<{
-        before: string;
-        after: string;
-        url: string;
-        name: string;
-        key?: string;
-        catalogue?: Fragment[];
-    }>();
-    const startedAttributeCheck = useRef<typeof attributeCheck>();
     const [preview, setPreview] = useState<{
         input: string;
         catalogue: Fragment[];
@@ -155,59 +147,25 @@ const EditorInner: FC<EditorProps> = ({
     );
     const fragmentHandled = useCallback(() => setFragmentInsertion(undefined), []);
 
-    const onAttributeApplied = (before: string, after: string) => {
-        if (!onAttributePreviewError || !previewUrl || !getPreviewOrigin(previewUrl)) return;
-        setAttributeCheck({ before, after, url: previewUrl, name, key: attributePreviewKey, catalogue: fragments });
-    };
+    const validateAttributeCandidate = useCallback(
+        async (before: string, after: string, signal: AbortSignal) => {
+            if (!previewUrl || !getPreviewOrigin(previewUrl) || before === after) return [];
+            const expand = async (source: string) =>
+                fragments?.length && source.includes('mdx-fragment:')
+                    ? (await expandFragmentPreview(source, fragments)).source
+                    : source;
 
-    useLayoutEffect(() => {
-        if (!attributeCheck) {
-            startedAttributeCheck.current = undefined;
+            try {
+                const [baseline, candidate] = await Promise.all([expand(before), expand(after)]);
+                const messages = await validateAttributePreview(previewUrl, baseline, candidate, signal);
 
-            return undefined;
-        }
-        const { before, after, url, key, catalogue } = attributeCheck;
-
-        if (
-            !isVisual ||
-            url !== previewUrl ||
-            attributeCheck.name !== name ||
-            key !== attributePreviewKey ||
-            catalogue !== fragments ||
-            !onAttributePreviewError
-        ) {
-            setAttributeCheck(undefined);
-
-            return undefined;
-        }
-
-        if (value !== after) {
-            if (value !== before || startedAttributeCheck.current === attributeCheck) setAttributeCheck(undefined);
-
-            return undefined;
-        }
-
-        startedAttributeCheck.current = attributeCheck;
-        const controller = new AbortController();
-        const expand = async (source: string) =>
-            catalogue?.length && source.includes('mdx-fragment:')
-                ? (await expandFragmentPreview(source, catalogue)).source
-                : source;
-        const validate = async () => {
-            const [baseline, candidate] = await Promise.all([expand(before), expand(after)]);
-
-            return validateAttributePreview(url, baseline, candidate, controller.signal);
-        };
-        const complete = (messages?: string[]) => {
-            if (controller.signal.aborted) return;
-            setAttributeCheck(undefined);
-
-            if (messages?.length) onAttributePreviewError(Array.from(new Set(messages)).join('\n'));
-        };
-        validate().then(complete, () => complete());
-
-        return () => controller.abort();
-    }, [attributeCheck, attributePreviewKey, fragments, isVisual, name, onAttributePreviewError, previewUrl, value]);
+                return Array.from(new Set(messages)).map((message) => ({ message }));
+            } catch {
+                return [];
+            }
+        },
+        [previewUrl, fragments],
+    );
 
     useEffect(() => {
         const input = value ?? '';
@@ -263,18 +221,39 @@ const EditorInner: FC<EditorProps> = ({
         visualModeEnabled,
     );
 
-    const { renderLinter, renderErrors } = useMdxRenderLinter(
+    const { renderLinter, renderErrors, retainedReport, isRenderReportCurrent } = useMdxRenderLinter(
         value,
         previewRef,
         adapter ? fixError : undefined,
         previewUrl,
         expansion,
+        !isVisual,
     );
+    const displayedReport = isVisual ? retainedReport : undefined;
+    const diagnosticSource = displayedReport ? displayedReport.value : value;
+    const previewErrors = displayedReport?.errors ?? renderErrors;
     useEffect(() => {
         let active = true;
-        getMdxErrors(value ?? '', renderErrors, true).then(
+        getMdxErrors(diagnosticSource ?? '', previewErrors, true).then(
             (errors) => {
-                if (active) setDiagnostics({ value, errors });
+                if (!active) return;
+                setDiagnostics((previous) => {
+                    const previousAnimation = previous?.countAnimation ?? 0;
+                    const countChanged =
+                        displayedReport &&
+                        previous?.renderErrors !== previewErrors &&
+                        previous?.errors.length !== errors.length;
+
+                    const animateCount = errors.length > 0 && displayedReport;
+
+                    return {
+                        value: diagnosticSource,
+                        previewUrl,
+                        renderErrors: previewErrors,
+                        errors,
+                        countAnimation: animateCount ? previousAnimation + Number(Boolean(countChanged)) : 0,
+                    };
+                });
             },
             () => {
                 if (active) setDiagnostics(undefined);
@@ -284,9 +263,16 @@ const EditorInner: FC<EditorProps> = ({
         return () => {
             active = false;
         };
-    }, [value, renderErrors]);
-    const currentErrors = diagnostics?.value === value ? diagnostics?.errors ?? [] : [];
-    const hasMdxErrors = currentErrors.some((diagnostic) => diagnostic.type !== 'warning');
+    }, [diagnosticSource, displayedReport, previewErrors, previewUrl]);
+    const diagnosticsCurrent =
+        diagnostics?.value === value &&
+        diagnostics?.previewUrl === previewUrl &&
+        diagnostics?.renderErrors === renderErrors;
+    const displayedErrors =
+        diagnostics && (diagnosticsCurrent || (isVisual && diagnostics.previewUrl === previewUrl))
+            ? diagnostics.errors
+            : [];
+    const hasMdxErrors = displayedErrors.some((diagnostic) => diagnostic.type !== 'warning');
     const diagnosticsLabel = hasMdxErrors ? 'Ошибки MDX' : 'Предупреждения MDX';
 
     const [extraTags, nestedAttributes] = useMemo(() => {
@@ -435,7 +421,9 @@ const EditorInner: FC<EditorProps> = ({
         if (adapter && !isFixing && !disabled) {
             const source = ref.current?.view?.state.doc.toString() ?? value ?? '';
             setShowFixDetails(false);
-            const errors = await getMdxAutofixErrors(source, renderErrors).catch(() => []);
+            const matchesReport = source === normalizeLineBreaks(value ?? '');
+
+            const errors = await getMdxAutofixErrors(source, matchesReport ? renderErrors : []).catch(() => []);
 
             if (latestSource.current !== value || (ref.current?.view?.state.doc.toString() ?? value ?? '') !== source) {
                 return;
@@ -624,10 +612,22 @@ const EditorInner: FC<EditorProps> = ({
     const autoFixIcon = isFixing ? <S.ActionSpinner aria-hidden="true" /> : <ActionIcon name="fix" />;
     const fullscreenLabel = fullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим';
     const errorsDialog = {
-        errors: currentErrors,
-        canFix: hasMdxErrors && !!adapter && !isFixing && !disabled,
+        errors: diagnosticsCurrent
+            ? displayedErrors
+            : displayedErrors.map((error) => ({ ...error, line: undefined, column: undefined })),
+        canFix: diagnosticsCurrent && hasMdxErrors && !!adapter && !isFixing && !disabled,
         fixIcon: <ActionIcon name="fix" />,
-        onFix: (error: (typeof currentErrors)[number]) => {
+        onFix: (error: (typeof displayedErrors)[number]) => {
+            const source = ref.current?.view?.state.doc.toString() ?? normalizeLineBreaks(value ?? '');
+
+            if (
+                !diagnosticsCurrent ||
+                latestSource.current !== value ||
+                source !== normalizeLineBreaks(value ?? '') ||
+                !displayedErrors.includes(error)
+            ) {
+                return;
+            }
             setErrorsOpen(false);
             fixError(error);
         },
@@ -776,8 +776,8 @@ const EditorInner: FC<EditorProps> = ({
                     role={visualModeEnabled ? 'group' : undefined}
                     aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
                 >
-                    {currentErrors.length > 0 && (
-                        <ActionTooltip text={`${diagnosticsLabel} (${currentErrors.length})`}>
+                    {displayedErrors.length > 0 && (
+                        <ActionTooltip text={`${diagnosticsLabel} (${displayedErrors.length})`}>
                             <S.ErrorsButton
                                 as="button"
                                 type="button"
@@ -789,7 +789,13 @@ const EditorInner: FC<EditorProps> = ({
                                 $compact
                             >
                                 <ActionIcon name="error" />
-                                <span aria-hidden="true">{currentErrors.length}</span>
+                                <S.ErrorsCount
+                                    key={diagnostics?.countAnimation}
+                                    $animate={Boolean(diagnostics?.countAnimation)}
+                                    aria-hidden="true"
+                                >
+                                    {displayedErrors.length}
+                                </S.ErrorsCount>
                             </S.ErrorsButton>
                         </ActionTooltip>
                     )}
@@ -861,9 +867,9 @@ const EditorInner: FC<EditorProps> = ({
                     renderErrorsDialog(errorsDialog)
                 ) : (
                     <EditorDialog title="Ошибки MDX" onClose={errorsDialog.onClose}>
-                        {currentErrors.length ? (
+                        {errorsDialog.errors.length ? (
                             <ol>
-                                {currentErrors.map((error) => (
+                                {errorsDialog.errors.map((error) => (
                                     <li key={JSON.stringify(error)}>
                                         {error.line && `Строка ${error.line}. `}
                                         {error.message}
@@ -883,7 +889,7 @@ const EditorInner: FC<EditorProps> = ({
                             <p>Ошибок нет</p>
                         )}
                         {errorsDialog.canFix && (
-                            <button type="button" disabled={!currentErrors.length} onClick={errorsDialog.onFixAll}>
+                            <button type="button" disabled={!displayedErrors.length} onClick={errorsDialog.onFixAll}>
                                 Исправить все
                             </button>
                         )}
@@ -975,7 +981,11 @@ const EditorInner: FC<EditorProps> = ({
                             }}
                             readOnly={!!disabled || isFixing}
                             onImportError={handleVisualError}
-                            onAttributeApplied={onAttributeApplied}
+                            validateAttributeCandidate={validateAttributeCandidate}
+                            onApplyAttributeSource={(source) => {
+                                setVisualMode(false);
+                                onEditorChange(source);
+                            }}
                             attributeControls={attributeControls}
                             renderHeadingSelect={renderHeadingSelect}
                             attributeLanguage={mdxLanguage}
@@ -985,7 +995,8 @@ const EditorInner: FC<EditorProps> = ({
                             renderFragmentAction={renderFragmentAction}
                             fragmentInsertion={fragmentInsertion}
                             onFragmentHandled={fragmentHandled}
-                            renderErrors={renderErrors}
+                            renderErrors={retainedReport?.errors}
+                            renderErrorsCurrent={isRenderReportCurrent}
                         />
                     </div>
                 )}

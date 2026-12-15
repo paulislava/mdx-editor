@@ -141,9 +141,20 @@ export const visualDiagnosticsExtension = Extension.create({
             state: {
                 init: () => DecorationSet.empty,
                 apply: (transaction, previous) => {
-                    if (transaction.docChanged) return DecorationSet.empty;
+                    const next: DecorationSet | undefined = transaction.getMeta(diagnosticKey);
 
-                    return transaction.getMeta(diagnosticKey) ?? previous;
+                    if (next) return next;
+
+                    if (!transaction.docChanged || previous === DecorationSet.empty) return previous;
+
+                    const mapped = previous.map(transaction.mapping, transaction.doc);
+                    const replaced = mapped.find().filter(({ from, spec }) => {
+                        const after = transaction.doc.nodeAt(from);
+
+                        return !after || !after.hasMarkup(spec.type, spec.attrs, spec.marks);
+                    });
+
+                    return mapped.remove(replaced);
                 },
             },
             props: { decorations: (state) => diagnosticKey.getState(state) },
@@ -156,7 +167,10 @@ const priority: Record<Severity, number> = { hint: 0, warning: 1, error: 2 };
 
 export function setVisualDiagnostics(editor: Editor, targets: readonly VisualDiagnosticTarget[]) {
     const { state, view } = editor;
-    const decorationsByPosition = new Map<number, { to: number; severity: Severity }>();
+    const decorationsByPosition = new Map<
+        number,
+        { to: number; severity: Severity; node: ProseMirrorNode; messages: Set<string> }
+    >();
     targets.forEach(({ error, from, to }) => {
         if (from === undefined || to === undefined) return;
         const node = state.doc.nodeAt(from);
@@ -164,24 +178,40 @@ export function setVisualDiagnostics(editor: Editor, targets: readonly VisualDia
         if (!node || from + node.nodeSize !== to) return;
         const severity = error.type ?? 'error';
         const previous = decorationsByPosition.get(from);
+        const messages = previous?.messages ?? new Set<string>();
 
-        if (!previous || priority[severity] > priority[previous.severity]) {
-            decorationsByPosition.set(from, { to, severity });
-        }
+        if (node.attrs.componentCard) messages.add(error.message || error.reason || 'Ошибка MDX');
+        decorationsByPosition.set(from, {
+            to,
+            severity: previous && priority[previous.severity] > priority[severity] ? previous.severity : severity,
+            node,
+            messages,
+        });
+    });
+    const decorations = Array.from(decorationsByPosition, ([from, { to, severity, node, messages }]) => {
+        const title = Array.from(messages).join('\n');
+
+        return Decoration.node(
+            from,
+            to,
+            { 'data-mdx-diagnostic': severity, ...(title && { title }) },
+            { type: node.type, attrs: node.attrs, marks: node.marks, severity, title },
+        );
     });
     const previous = diagnosticKey.getState(state)?.find() ?? [];
     const unchanged =
-        previous.length === decorationsByPosition.size &&
+        previous.length === decorations.length &&
         previous.every(({ from, to, spec }) => {
             const next = decorationsByPosition.get(from);
 
-            return next?.to === to && next.severity === spec.severity;
+            return (
+                next?.to === to &&
+                next.severity === spec.severity &&
+                Array.from(next.messages).join('\n') === spec.title
+            );
         });
 
     if (unchanged) return;
-    const decorations = Array.from(decorationsByPosition, ([from, { to, severity }]) =>
-        Decoration.node(from, to, { 'data-mdx-diagnostic': severity }, { severity }),
-    );
     const next = DecorationSet.create(state.doc, decorations);
     // StarterKit's TrailingNode must not append a paragraph on a display-only transaction.
     view.dispatch(

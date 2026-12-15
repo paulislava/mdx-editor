@@ -690,3 +690,74 @@ test('caret projection maps matching link attributes, code fence info and escape
         assert.equal(projectVisualCursor(session, doc, { source, position: sourceOffset }), position, source);
     }
 });
+
+test('first naming keeps a newly inserted Button with children at the end of the document', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const { updateComponentCommentLabels } = require('../src/components/VisualEditor/componentLabels.ts');
+    const { createAttributeDraft } = require('../src/components/VisualEditor/attributeSource.ts');
+    const { createVisualSession } = require(modelPath);
+    const schema = getSchema(visualExtensions);
+    const components = { Button: [{ name: 'children', type: 'ReactNode' }] };
+    const original = 'До\n';
+    for (const opening of ['<Button>', '<Button type="button" disabled formAction>']) {
+        const session = await createVisualSession(original, [], components);
+        const base = schema.nodeFromJSON(session.content);
+        const position = base.content.size;
+        const button = schema.nodeFromJSON(session.createComponent('Button', true));
+        const transaction = EditorState.create({ doc: base }).tr.insert(position, button);
+        const doc = transaction.doc;
+        const source = session.serialize(doc.toJSON());
+        assert.equal(source, 'До\n\n<Button></Button>\n');
+
+        const edit = EditorState.create({ doc }).tr;
+        const name = () => session.setComponentName(edit, position, 'dasasdas');
+        const { sourceId } = button.attrs;
+        let named;
+        if (opening !== button.attrs.opening) {
+            const anchor = session.attributeAnchor(sourceId, doc.toJSON());
+            const draft = await createAttributeDraft(source, button.attrs.opening, anchor);
+            assert.ok(draft);
+            edit.setNodeMarkup(position, undefined, { ...button.attrs, opening });
+            named = session.acceptAttributeEdit(sourceId, opening, edit.doc.toJSON(), draft.apply(opening), name);
+        } else named = name();
+
+        updateComponentCommentLabels(edit);
+        assert.equal(named, source.replace('<Button>', '{/* dasasdas */}\n' + opening));
+        assert.equal(session.serialize(edit.doc.toJSON()), named);
+        const reopened = await createVisualSession(named, [], components);
+        assert.equal(nodes(reopened.content).find(node => node.attrs?.name === 'Button').attrs.commentLabel, 'dasasdas');
+    }
+});
+
+test('first naming preserves existing empty and nonempty Button source', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const { createVisualSession } = require(modelPath);
+    const schema = getSchema(visualExtensions);
+    const components = { Button: [{ name: 'children', type: 'ReactNode' }] };
+
+    for (const [buttonSource, separator] of [
+        ['<Button type="button" disabled formAction />', '\r\n'],
+        ['<Button type="button" disabled formAction></Button>', '\r\n'],
+        ['<Button type="button" disabled formAction>Текст **кнопки**.</Button>', ''],
+        ['<Button type="button" disabled formAction>\r\n\r\nТекст **кнопки**.\r\n\r\n</Button>', '\r\n'],
+    ]) {
+        const source = 'До\r\n\r\n' + buttonSource;
+        const session = await createVisualSession(source, [], components);
+        const doc = schema.nodeFromJSON(session.content);
+        let position;
+        doc.descendants((node, offset) => {
+            if (node.attrs.name === 'Button' || node.attrs.label === 'Button') position = offset;
+        });
+        assert.equal(typeof position, 'number');
+
+        const named = session.setComponentName(EditorState.create({ doc }).tr, position, 'Кнопка');
+        assert.equal(named, source.replace(buttonSource, '{/* Кнопка */}' + separator + buttonSource));
+        const reopened = await createVisualSession(named, [], components);
+        const button = nodes(reopened.content).find(node => node.attrs?.name === 'Button' || node.attrs?.label === 'Button');
+        assert.equal(button.attrs.commentLabel, 'Кнопка');
+    }
+});

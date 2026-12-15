@@ -6,12 +6,14 @@ type Node = {
     position?: Position;
 };
 type Position = { start: { offset?: number }; end: { offset?: number } };
-export type AttributeDiagnostic = { from: number; to: number; message: string };
+export type AttributeDiagnostic = { from: number; to: number; message: string; allowSource?: boolean };
 export type AttributeDraft = {
     name: string;
     opening: string;
     diagnostics(candidate: string): AttributeDiagnostic[];
+    format(candidate: string, formatJsx: (source: string) => Promise<string>): Promise<string>;
     apply(candidate: string): string;
+    replaceOpening(candidate: string): string;
 };
 
 function quotePrefix(source: string, start: number): string {
@@ -137,6 +139,7 @@ export async function createAttributeDraft(
                         from: (attribute.position?.start.offset ?? prefix.length) - prefix.length,
                         to: (attribute.position?.end.offset ?? sample.length) - prefix.length,
                         message: `Повторный атрибут ${attribute.name}`,
+                        allowSource: true,
                     });
                 }
                 seen.add(attribute.name);
@@ -162,10 +165,10 @@ export async function createAttributeDraft(
             const message = 'Некорректный синтаксис MDX';
 
             if (typeof offset === 'number' && offset >= 0 && offset < candidate.length) {
-                return [{ from: offset, to: offset + 1, message }];
+                return [{ from: offset, to: offset + 1, message, allowSource: true }];
             }
 
-            return invalid(message);
+            return [{ from: 0, to: candidate.length, message, allowSource: true }];
         }
     };
 
@@ -173,9 +176,36 @@ export async function createAttributeDraft(
         name,
         opening,
         diagnostics,
+        async format(candidate, formatJsx) {
+            try {
+                const lines = candidate.split(/\r?\n/);
+                const detached = lines
+                    .map((line, index) => (index && line.startsWith(prefix) ? line.slice(prefix.length) : line))
+                    .join('\n');
+                // Format a complete JSX tag in isolation, then restore the original closing syntax.
+                const formatted = await formatJsx(detached.replace(/\/?\s*>$/, ' />'));
+                const from = formatted.indexOf('<');
+                const to = formatted.lastIndexOf('/>');
+
+                if (from < 0 || to <= from) return candidate;
+                const tag = selfClosing ? formatted.slice(from, to + 2) : `${formatted.slice(from, to).trimEnd()}>`;
+                const lineStart = source.lastIndexOf('\n', match.start - 1) + 1;
+                const beforeTag = source.slice(lineStart, match.start);
+                const indent = prefix || /^[ \t]*$/.exec(beforeTag)?.[0] || '';
+                const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+                const next = tag.split('\n').join(lineEnding + indent);
+
+                return diagnostics(next).length ? candidate : next;
+            } catch {
+                return candidate;
+            }
+        },
         apply(candidate) {
             if (diagnostics(candidate).length) throw new Error('Некорректный открывающий тег');
 
+            return this.replaceOpening(candidate);
+        },
+        replaceOpening(candidate) {
             return source.slice(0, match.start) + candidate + source.slice(match.end);
         },
     };

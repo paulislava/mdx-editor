@@ -7,6 +7,15 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http:
 for (const name of ['window', 'document', 'navigator', 'MutationObserver', 'DOMParser', 'HTMLElement', 'Node', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) Object.defineProperty(globalThis, name, { configurable: true, value: dom.window[name] });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.Node16, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText, filename);
+const path = require('node:path');
+const loadJS = require.extensions['.js'];
+const prettierDirectory = path.resolve(__dirname, '../src/utils/prettier') + path.sep;
+require.extensions['.js'] = (module, filename) => {
+    if (!filename.startsWith(prettierDirectory)) return loadJS(module, filename);
+    module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS },
+    }).outputText, filename);
+};
 const React = require('react');
 const { createRoot } = require('react-dom/client');
 const { createAttributeDraft } = require('../src/components/VisualEditor/attributeSource.ts');
@@ -162,7 +171,13 @@ test('массив и объект можно редактировать как 
             changeEditor(items, '[2, {"x":"new"}]');
         });
         await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
-        assert.equal(applied, '<Card items={[2,{"x":"new"}]} options={{ enabled: true }} dynamic={config.current} />');
+        assert.equal(applied, [
+            '<Card',
+            '  items={[2, { x: "new" }]}',
+            '  options={{ enabled: true }}',
+            '  dynamic={config.current}',
+            '/>',
+        ].join('\n'));
     } finally {
         await React.act(async () => root.unmount());
         container.remove();
@@ -539,6 +554,222 @@ test('opening-tag tooltips mount outside the CodeMirror field', async () => {
         assert.equal(popup.textContent, 'Подсказка атрибута');
         assert.equal(field.contains(popup), false);
         assert.ok(popup.closest('[role="group"]'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('applying formats the edited opening tag without formatting the component body or neighbouring MDX', async () => {
+    const opening = '<Button data={{n:1}}>';
+    const before = 'Первый  абзац.\r\n\r\n';
+    const after = '\r\n\r\nТекст  внутри.\r\n\r\n</Button>\r\n';
+    const draft = await createAttributeDraft(before + opening + after, opening);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (source) => { applied = source; }, onClose() {},
+        })));
+        const code = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        await React.act(async () => changeEditor(code, "<Button  data={{n:1}} type = 'button'>"));
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, before + '<Button data={{ n: 1 }} type="button">' + after);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('attribute form uses source order and appends new fields in selection order', async () => {
+    const source = '<Button title="Test" id="test" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const names = ['type', 'disabled'];
+    const order = () => Array.from(container.querySelectorAll('input.mdx-attribute-name'), input => input.value);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft,
+            attributeDefinitions: [
+                {name:'disabled', type: 'boolean'}, {name: 'id', type: 'string'},
+                {name: 'type', type:'enum', possibleValues: ['button', 'submit']}, {name: 'title', type: 'string'},
+            ],
+            onApply: async () => {},
+            onClose() {},
+            controls: {
+                add: ({ label, onChange }) => React.createElement('button', {
+                    type: 'button', 'aria-label': label, onClick: () => onChange(names.shift()),
+                }),
+            },
+        })));
+        assert.deepEqual(order(), ['title', 'id']);
+        const add = container.querySelector('[aria-label="Добавить атрибут"]');
+        await React.act(async () => add.click());
+        await React.act(async () => add.click());
+        assert.deepEqual(order(), ['title', 'id', 'type', 'disabled']);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('CSS attributes use one CSS editor and save formatted values in their original MDX representation', async () => {
+    const cases = [
+        {
+            source: '<ResponsiveStyle S=".old{color:red}" M=".large{color:blue}" />',
+            fields: { S: '.old{color:red}', M: '.large{color:blue}' },
+            edit: ['S', '.new{color:green}'],
+            verify: output => assert.match(output, /S="\.new \{&#10;  color: green;&#10;\}"/),
+        },
+        {
+            source: '<Card style={{ marginTop: 12, color: "red" }} />',
+            fields: { style: 'margin-top: 12;\ncolor: red;' },
+            edit: ['style', 'margin-top:12;color:green;--marker:url("data:a;b")'],
+            verify: output => {
+                assert.match(output, /marginTop: 12/);
+                assert.match(output, /color: "green"/);
+                assert.match(output, /"--marker":/);
+                assert.match(output, /data:a;b/);
+            },
+        },
+    ];
+
+    for (const { source, fields, edit, verify } of cases) {
+        const draft = await createAttributeDraft(source, source);
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        let applied;
+        try {
+            await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+                draft, onApply: async (output) => { applied = output; }, onClose() {},
+            })));
+            await React.act(async () => {});
+            for (const [name, css] of Object.entries(fields)) {
+                const control = container.querySelector(`[aria-label="CSS: ${name}"]`);
+                assert.ok(control, name);
+                assert.equal(editorText(control), css);
+                assert.equal(container.querySelector(`[aria-label="Редактировать JSX: ${name}"]`), null);
+            }
+            const control = container.querySelector(`[aria-label="CSS: ${edit[0]}"]`);
+            await React.act(async () => changeEditor(control, edit[1]));
+            await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+            assert.ok(applied);
+            verify(applied);
+        } finally {
+            await React.act(async () => root.unmount());
+            container.remove();
+        }
+    }
+});
+
+test('MDX errors request confirmation before applying and returning to edit retains the attribute', async () => {
+    const opening = '<Badge id="old" />';
+    const source = '<div id="repeat" />\n\n' + opening;
+    const draft = await createAttributeDraft(source, opening);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const edited = '<Badge id="repeat" />';
+    const button = (label) => [...document.querySelectorAll('button')].find(element => element.textContent.trim() === label);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (output) => { changes.push(output); }, onClose() {},
+        })));
+        const code = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        await React.act(async () => changeEditor(code, edited));
+        const apply = () => container.querySelector('[aria-label="Применить атрибуты"]').click();
+        await React.act(async () => apply());
+        assert.deepEqual(changes, []);
+        assert.match(document.querySelector('dialog[open]').textContent, /repeat/);
+        await React.act(async () => button('Вернуться к правкам').click());
+        assert.equal(editorText(code), edited);
+        assert.deepEqual(changes, []);
+        await React.act(async () => apply());
+        await React.act(async () => button('Всё равно применить').click());
+        assert.deepEqual(changes, [source.replace(opening, edited)]);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('fast consecutive input in a scalar attribute preserves both typed characters', async () => {
+    const source = '<Card title="old" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (output) => { applied = output; }, onClose() {},
+        })));
+        const field = container.querySelector('[aria-label="title"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        for (const letter of ['A', 'B']) {
+            setter.call(field, field.value + letter);
+            field.dispatchEvent(new window.Event('input', { bubbles: true }));
+        }
+        await React.act(async () => {});
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Card title="oldAB" />');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('raw attribute input updates the opening tag before Apply, including a partial expression', async () => {
+    const source = '<Card render={getTitle()} />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (output) => { changes.push(output); }, onClose() {},
+        })));
+        const raw = container.querySelector('[aria-label="Исходный текст: render"]');
+        const opening = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        await React.act(async () => changeEditor(raw, '{compute('));
+        assert.equal(editorText(opening), '<Card render={compute( />');
+        await React.act(async () => changeEditor(raw, '{compute("new")}'));
+        assert.equal(editorText(opening), '<Card render={compute("new")} />');
+        assert.deepEqual(changes, []);
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.deepEqual(changes, ['<Card render={compute("new")} />']);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('switching back from raw mode commits the same opening tag shown in the form', async () => {
+    const source = '<Card title="old" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async (output) => { applied = output; }, onClose() {},
+        })));
+        const control = (name) => container.querySelector(`[aria-label="${name}"]`);
+        await React.act(async () => control('Редактировать JSX: title').click());
+        await React.act(async () => changeEditor(control('Исходный текст: title'), 'new'));
+        assert.equal(editorText(control('Открывающий тег компонента')), '<Card title="new" />');
+        await React.act(async () => control('Показать поле: title').click());
+        assert.equal(control('title').value, 'new');
+        await React.act(async () => control('Применить атрибуты').click());
+        assert.equal(applied, '<Card title="new" />');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

@@ -13,14 +13,26 @@ import type {
     AttributeControls,
     AttributeDiscardProps,
     AttributeSelectProps,
+    AttributeValidationProps,
+    MdxRenderError,
 } from '../Editor/Editor.types';
 import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { EditorDialog } from '../Editor/EditorErrorDialog';
 import { CodeMirror } from '../Editor/Editor.styled';
+import { STYLE_TAG } from '../../constants';
 import { GRAPHQL_TYPENAME } from '../../utils/componentManifest';
+import { formatJsx } from '../../utils/formatMdx';
+import { getMdxErrors } from '../../utils/mdxErrors';
 
 import type { AttributeDraft } from './attributeSource';
+import {
+    cssAttributeLanguage,
+    cssDeclarationsLanguage,
+    formatCssAttribute,
+    isCssAttribute,
+    readCssAttribute,
+} from './attributeCss';
 import {
     applyRawAttributeFields,
     formatAttributeJson,
@@ -28,6 +40,7 @@ import {
     insertRawAttributes,
     isAttributeName,
     rawAttributeValue,
+    quoteAttributeString,
     readAttributeFields,
     renameAttribute,
     setAttributeField,
@@ -349,6 +362,49 @@ function ConfirmDiscard({ onCancel, onDiscard }: AttributeDiscardProps) {
     );
 }
 
+const ValidationActions = styled(DiscardActions)`
+    button:first-child {
+        background: #4945ff;
+        color: #fff;
+    }
+
+    button:last-child {
+        background: #d02b20;
+        color: #fff;
+    }
+`;
+
+function ConfirmValidation({ errors, sourceMode, onCancel, onContinue }: AttributeValidationProps) {
+    return (
+        <EditorDialog title="Ошибки MDX" onClose={onCancel}>
+            <ol>
+                {errors.map(({ message, line }, index) => (
+                    <li key={`${index}-${message}`}>
+                        {line ? `Строка ${line}. ` : ''}
+                        {message}
+                    </li>
+                ))}
+            </ol>
+            {sourceMode && <p>MDX откроется в режиме кода.</p>}
+            <ValidationActions>
+                <button type="button" onClick={onCancel}>
+                    Вернуться к правкам
+                </button>
+                <button type="button" onClick={onContinue}>
+                    Всё равно применить
+                </button>
+            </ValidationActions>
+        </EditorDialog>
+    );
+}
+
+type AttributeCandidate = {
+    source: string;
+    opening: string;
+    componentName?: string;
+    sourceMode: boolean;
+};
+
 function isBooleanAttribute(field: AttributeDefinition) {
     const types = [field.type, ...(field.possibleTypes ?? [])].filter(Boolean);
 
@@ -369,6 +425,9 @@ export function VisualAttributesEditor({
     componentLabel,
     initialComponentName,
     creating,
+    validatePreview,
+    baseline,
+    onApplySource,
 }: {
     inDialog?: boolean;
     creating?: boolean;
@@ -379,14 +438,23 @@ export function VisualAttributesEditor({
     attributeDefinitions?: readonly AttributeDefinition[];
     language?: Extension;
     onApply(source: string, opening: string, componentName?: string): Promise<void>;
+    onApplySource?(source: string): void;
+    baseline?: string;
+    validatePreview?(before: string, after: string, signal: AbortSignal): Promise<MdxRenderError[]>;
     onClose(): void;
 }) {
     const [value, setValue] = useState(draft.opening);
-    const [openingPreview, setOpeningPreview] = useState<{ base: string; rendered: string }>();
+    const [openingPreview, setOpeningPreview] = useState<{ base: string; rendered: string; build: unknown }>();
     const [tooltipHost, setTooltipHost] = useState<HTMLDivElement | null>(null);
     const [componentName, setComponentName] = useState(initialComponentName ?? '');
     const [error, setError] = useState<string>();
     const [confirming, setConfirming] = useState(false);
+    const [validation, setValidation] = useState<{
+        candidate: AttributeCandidate;
+        errors: MdxRenderError[];
+        validator: typeof validatePreview;
+    }>();
+    const validationRequest = useRef<AbortController>();
     const [fields, setFields] = useState<AttributeField[]>([]);
     const [chosenFields, setChosenFields] = useState<string[]>([]);
     const [removed, setRemoved] = useState<string[]>([]);
@@ -395,10 +463,16 @@ export function VisualAttributesEditor({
     const [rawMode, setRawMode] = useState<string[]>([]);
     const [jsonEdits, setJsonEdits] = useState<Record<string, string>>({});
     const [rawEdits, setRawEdits] = useState<Record<string, string>>({});
+    const [scalarInputs, setScalarInputs] = useState<Record<string, string>>({});
+    const [pendingScalars, setPendingScalars] = useState(0);
+    const [convertingRaw, setConvertingRaw] = useState(false);
     const valueRef = useRef(value);
+    const setOpeningValue = (opening: string) => {
+        valueRef.current = opening;
+        setValue(opening);
+    };
     const pendingValueFocus = useRef<string>();
     const fieldQueue = useRef<Promise<void>>(Promise.resolve());
-    valueRef.current = value;
     useEffect(() => {
         let active = true;
 
@@ -414,36 +488,51 @@ export function VisualAttributesEditor({
             active = false;
         };
     }, [value, attributeDefinitions]);
+    const clearScalarInput = (name: string) => {
+        setScalarInputs((current) => {
+            if (!Object.prototype.hasOwnProperty.call(current, name)) return current;
+            const next = { ...current };
+            delete next[name];
+
+            return next;
+        });
+    };
     const setField = (name: string, next: string | number | boolean | undefined, asFlag = false) => {
+        if (asFlag) clearScalarInput(name);
+        setPendingScalars((count) => count + 1);
+        setRawEdits((edits) => {
+            const nextEdits = { ...edits };
+            delete nextEdits[name];
+
+            return nextEdits;
+        });
+        setJsonEdits((edits) => {
+            const nextEdits = { ...edits };
+            delete nextEdits[name];
+
+            return nextEdits;
+        });
+        setRemoved((names) => names.filter((fieldName) => fieldName !== name));
+
+        if (asFlag) setRawMode((currentFields) => currentFields.filter((field) => field !== name));
+
         fieldQueue.current = fieldQueue.current.then(async () => {
             try {
-                setRawEdits((edits) => {
-                    const nextEdits = { ...edits };
-                    delete nextEdits[name];
-
-                    return nextEdits;
-                });
-                setJsonEdits((edits) => {
-                    const nextEdits = { ...edits };
-                    delete nextEdits[name];
-
-                    return nextEdits;
-                });
                 const { current } = valueRef;
                 const updated = await setAttributeField(current, name, next, asFlag);
 
                 if (valueRef.current !== current) return;
-                valueRef.current = updated;
-                setValue(updated);
-                setRemoved((names) => names.filter((fieldName) => fieldName !== name));
-
-                if (asFlag) setRawMode((currentFields) => currentFields.filter((field) => field !== name));
+                setOpeningValue(updated);
                 setError(undefined);
             } catch (failure) {
+                clearScalarInput(name);
                 setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибут');
+            } finally {
+                setPendingScalars((count) => count - 1);
             }
         });
     };
+
     const Dialog = controls?.dialog ?? EditorDialog;
     const Confirm = controls?.confirmDiscard ?? ConfirmDiscard;
     const Apply = controls?.apply ?? AttributeApply;
@@ -454,10 +543,16 @@ export function VisualAttributesEditor({
     const draftId = useId();
     const visibleNames = [...fields.filter(({ required }) => required).map(({ name }) => name), ...chosenFields];
     const displayed = [
-        ...fields.filter((field) => field.present || visibleNames.includes(field.name)),
-        ...visibleNames
-            .filter((name) => !fields.some((field) => field.name === name))
-            .map((name): AttributeField => ({ name, value: undefined, present: false, complex: true })),
+        ...fields.filter((field) => (field.present || field.required) && !chosenFields.includes(field.name)),
+        ...chosenFields.map(
+            (name): AttributeField =>
+                fields.find((field) => field.name === name) ?? {
+                    name,
+                    value: undefined,
+                    present: false,
+                    complex: true,
+                },
+        ),
     ]
         .filter((field) => field.required || !removed.includes(field.name))
         .map((field) =>
@@ -546,7 +641,16 @@ export function VisualAttributesEditor({
     };
 
     const buildOpening = useCallback(
-        async (opening: string) => {
+        async (opening: string, forPreview = false) => {
+            const cssValueOf = async (field: AttributeField | undefined, raw: string) => {
+                try {
+                    return await formatCssAttribute(draft.name, field, raw);
+                } catch (failure) {
+                    if (!forPreview) throw failure;
+
+                    return quoteAttributeString(raw);
+                }
+            };
             const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);
             const jsonValues = new Map(
                 currentFields.flatMap((field) =>
@@ -578,9 +682,17 @@ export function VisualAttributesEditor({
                         const raw = Object.prototype.hasOwnProperty.call(rawEdits, name) ? rawEdits[name] : undefined;
                         const jsonValue = jsonValues.get(name);
 
+                        if (raw !== undefined && isCssAttribute(draft.name, name)) {
+                            const cssValue = await cssValueOf(field, raw);
+
+                            return [name, cssValue ? await formatRawAttribute(newName, cssValue) : ''] as const;
+                        }
+
                         if (jsonValue || raw !== undefined) {
                             const edit = jsonValue ?? raw ?? '';
-                            const replacement = isAttributeName(name) ? await formatRawAttribute(newName, edit) : edit;
+                            const replacement = isAttributeName(name)
+                                ? await formatRawAttribute(newName, edit, forPreview)
+                                : edit;
 
                             return [name, replacement] as const;
                         }
@@ -611,12 +723,25 @@ export function VisualAttributesEditor({
 
                 return currentFields.some((field) => field.name === name && field.present)
                     ? []
-                    : [{ name: nameOf(name), raw }];
+                    : [{ name: nameOf(name), originalName: name, raw }];
             });
 
-            return insertRawAttributes(edited, additions);
+            const preparedAdditions = await Promise.all(
+                additions.map(async (entry) => {
+                    if (!isCssAttribute(draft.name, entry.originalName)) return entry;
+                    const raw = await cssValueOf(undefined, entry.raw);
+
+                    return raw ? { ...entry, raw } : undefined;
+                }),
+            );
+
+            return insertRawAttributes(
+                edited,
+                preparedAdditions.filter((entry) => entry !== undefined),
+                forPreview,
+            );
         },
-        [attributeDefinitions, chosenFields, jsonEdits, rawEdits, removed, renames],
+        [attributeDefinitions, chosenFields, draft.name, jsonEdits, rawEdits, removed, renames],
     );
     const hasPendingEdits =
         chosenFields.length > 0 ||
@@ -629,9 +754,9 @@ export function VisualAttributesEditor({
         if (!hasPendingEdits) return undefined;
         let active = true;
 
-        buildOpening(value)
+        buildOpening(value, true)
             .then((rendered) => {
-                if (active) setOpeningPreview({ base: value, rendered });
+                if (active) setOpeningPreview({ base: value, rendered, build: buildOpening });
             })
             .catch(() => {
                 // Keep the last valid preview while the form contains an incomplete value.
@@ -642,29 +767,88 @@ export function VisualAttributesEditor({
         };
     }, [value, buildOpening, hasPendingEdits]);
 
+    useEffect(
+        () => () => {
+            validationRequest.current?.abort();
+            validationRequest.current = undefined;
+        },
+        [validatePreview],
+    );
+
+    const commit = async ({ source, opening, componentName: title, sourceMode }: AttributeCandidate) => {
+        if (sourceMode) onApplySource?.(source);
+        else await onApply(source, opening, title);
+    };
+
+    const currentValidation = validation?.validator === validatePreview ? validation : undefined;
+    const currentPreview = openingPreview?.base === value && openingPreview?.build === buildOpening;
     const apply = async () => {
-        if (applying) return;
-        await fieldQueue.current;
-        let current: string;
-
-        try {
-            current = await buildOpening(valueRef.current);
-        } catch (failure) {
-            setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
-
-            return;
-        }
-
-        const [diagnostic] = draft.diagnostics(current);
-
-        if (diagnostic) {
-            setError(diagnostic.message);
-
-            return;
-        }
+        if (applying || convertingRaw || currentValidation || validationRequest.current) return;
+        const request = new AbortController();
+        validationRequest.current = request;
         setApplying(true);
+        setError(undefined);
+
         try {
-            await onApply(draft.apply(current), current, nameChanged ? componentName : undefined);
+            await fieldQueue.current;
+            const current = hasPendingEdits ? await buildOpening(valueRef.current) : valueRef.current;
+            const diagnostics = draft.diagnostics(current);
+
+            if (
+                diagnostics.length &&
+                (!onApplySource || hasPendingEdits || nameChanged || diagnostics.some((item) => !item.allowSource))
+            ) {
+                throw new Error(diagnostics[0].message);
+            }
+            const opening = diagnostics.length ? current : await draft.format(current, formatJsx);
+            const source = draft.replaceOpening(opening);
+            const original = baseline ?? draft.replaceOpening(draft.opening);
+            const [previous, next, preview] = await Promise.all([
+                getMdxErrors(original, []),
+                getMdxErrors(source, []),
+                diagnostics.length ? [] : validatePreview?.(original, source, request.signal) ?? [],
+            ]);
+            const priorMessages = previous.map(({ message }) => message);
+            const errors = next.filter(({ message }) => {
+                const index = priorMessages.indexOf(message);
+
+                if (index < 0) return true;
+                priorMessages.splice(index, 1);
+
+                return false;
+            });
+            errors.push(...preview.filter(({ message }) => !errors.some((item) => item.message === message)));
+            for (const { message } of diagnostics) {
+                if (!errors.some((item) => item.message === message)) errors.push({ message });
+            }
+
+            if (request.signal.aborted) return;
+            const candidate = {
+                source,
+                opening,
+                componentName: nameChanged ? componentName : undefined,
+                sourceMode: diagnostics.length > 0,
+            };
+
+            if (errors.length) setValidation({ candidate, errors, validator: validatePreview });
+            else await commit(candidate);
+        } catch (failure) {
+            if (!request.signal.aborted) {
+                setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
+            }
+        } finally {
+            if (validationRequest.current === request) validationRequest.current = undefined;
+            setApplying(false);
+        }
+    };
+
+    const acceptValidation = async () => {
+        if (!currentValidation || applying) return;
+        setApplying(true);
+        setValidation(undefined);
+
+        try {
+            await commit(currentValidation.candidate);
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
         } finally {
@@ -692,7 +876,7 @@ export function VisualAttributesEditor({
         const definition =
             fields.find((field) => field.name === name) ?? attributeDefinitions?.find((field) => field.name === name);
 
-        if (definition && isBooleanAttribute(definition)) {
+        if (definition && !isCssAttribute(draft.name, name) && isBooleanAttribute(definition)) {
             setField(name, true, true);
         }
         setError(undefined);
@@ -706,6 +890,7 @@ export function VisualAttributesEditor({
     };
 
     const remove = (field: AttributeField) => {
+        clearScalarInput(field.name);
         setChosenFields((current) => current.filter((name) => name !== field.name));
         setRawMode((current) => current.filter((name) => name !== field.name));
         setRenames((current) => {
@@ -732,7 +917,9 @@ export function VisualAttributesEditor({
     };
 
     const toggleRaw = async (field: AttributeField) => {
+        if (convertingRaw || pendingScalars) return;
         const { name } = field;
+        clearScalarInput(name);
 
         if (!rawMode.includes(name)) {
             if (Object.prototype.hasOwnProperty.call(jsonEdits, name)) {
@@ -758,6 +945,7 @@ export function VisualAttributesEditor({
 
         if (Object.prototype.hasOwnProperty.call(rawEdits, name)) {
             const opening = valueRef.current;
+            setConvertingRaw(true);
 
             try {
                 const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);
@@ -771,7 +959,7 @@ export function VisualAttributesEditor({
                 if (diagnostic) throw new Error(diagnostic.message);
 
                 if (opening !== valueRef.current) return;
-                setValue(updated);
+                setOpeningValue(updated);
                 setRawEdits((edits) => {
                     const next = { ...edits };
                     delete next[name];
@@ -782,6 +970,8 @@ export function VisualAttributesEditor({
                 setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибут');
 
                 return;
+            } finally {
+                setConvertingRaw(false);
             }
         }
         setRawMode((current) => current.filter((fieldName) => fieldName !== name));
@@ -841,19 +1031,20 @@ export function VisualAttributesEditor({
                             label: flagLabel,
                             checked: flag === true,
                             indeterminate: flag === false,
-                            disabled: applying,
+                            disabled: applying || convertingRaw,
                             onChange: () => setField(field.name, flag !== true, true),
                         };
                         const options =
                             field.possibleValues?.filter((item) =>
                                 ['string', 'number', 'boolean'].includes(typeof item),
                             ) ?? [];
-                        const disabled = applying || field.complex;
+                        const disabled = applying || convertingRaw || field.complex;
                         const kind = jsonKind(field);
-                        const booleanOnly = isBooleanAttribute(field) && !field.complex;
+                        const cssValue = isCssAttribute(draft.name, field.name) ? readCssAttribute(field) : undefined;
+                        const booleanOnly = !cssValue && isBooleanAttribute(field) && !field.complex;
                         let control: React.ReactNode;
 
-                        if (!booleanOnly && kind && !field.complex) {
+                        if (!cssValue && !booleanOnly && kind && !field.complex) {
                             control = (
                                 <AttributeValueEditor
                                     label={`JSON-значение: ${label}`}
@@ -862,7 +1053,7 @@ export function VisualAttributesEditor({
                                             ? jsonEdits[field.name]
                                             : JSON.stringify(field.json ?? (kind === 'array' ? [] : {}), null, 2)
                                     }
-                                    disabled={applying}
+                                    disabled={applying || convertingRaw}
                                     errorId={errorId}
                                     jsonMode
                                     tooltipExtension={tooltipExtension}
@@ -912,11 +1103,15 @@ export function VisualAttributesEditor({
                                 id: `${draftId}-${field.name}`,
                                 type: numeric ? ('number' as const) : ('text' as const),
                                 label,
-                                value: flag !== undefined || field.value === undefined ? '' : String(field.value),
+                                value:
+                                    scalarInputs[field.name] ??
+                                    (flag !== undefined || field.value === undefined ? '' : String(field.value)),
                                 disabled,
                                 errorId,
                                 onChange: (text: string) => {
                                     if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
+
+                                    setScalarInputs((current) => ({ ...current, [field.name]: text }));
 
                                     if (!numeric) setField(field.name, text);
                                     else setField(field.name, text === '' ? undefined : Number(text));
@@ -954,7 +1149,7 @@ export function VisualAttributesEditor({
                                                 renames.get(field.name) ??
                                                 (editingName === field.name ? field.name : label)
                                             }
-                                            disabled={applying}
+                                            disabled={applying || convertingRaw}
                                             onFocus={() => setEditingName(field.name)}
                                             onBlur={() => setEditingName(undefined)}
                                             onChange={(event) => {
@@ -977,7 +1172,30 @@ export function VisualAttributesEditor({
                                         );
                                     }}
                                 >
-                                    {showRaw ? (
+                                    {cssValue ? (
+                                        <>
+                                            <AttributeValueEditor
+                                                label={`CSS: ${label}`}
+                                                value={rawEdits[field.name] ?? cssValue.text}
+                                                disabled={applying || convertingRaw || !cssValue.supported}
+                                                errorId={errorId}
+                                                language={
+                                                    draft.name === STYLE_TAG
+                                                        ? cssAttributeLanguage
+                                                        : cssDeclarationsLanguage
+                                                }
+                                                tooltipExtension={tooltipExtension}
+                                                onCreateEditor={(view) => focusAddedValue(field.name, view.contentDOM)}
+                                                onChange={(next) => {
+                                                    setRemoved((names) => names.filter((name) => name !== field.name));
+                                                    setRawEdits((edits) => ({ ...edits, [field.name]: next }));
+                                                }}
+                                            />
+                                            {!cssValue.supported && (
+                                                <div>Выражение JavaScript можно изменить в открывающем теге.</div>
+                                            )}
+                                        </>
+                                    ) : showRaw ? (
                                         <AttributeValueEditor
                                             label={rawLabel}
                                             value={
@@ -986,7 +1204,7 @@ export function VisualAttributesEditor({
                                                     : rawAttributeValue(field)
                                             }
                                             placeholder="Текст, число, {выражение} или пусто"
-                                            disabled={applying}
+                                            disabled={applying || convertingRaw}
                                             errorId={errorId}
                                             language={language}
                                             tooltipExtension={tooltipExtension}
@@ -1012,7 +1230,7 @@ export function VisualAttributesEditor({
                                         );
                                     }}
                                 >
-                                    {isAttributeName(field.name) && (
+                                    {!cssValue && isAttributeName(field.name) && (
                                         <Tooltip text={flag === true ? 'Установить false' : 'Установить true'}>
                                             <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
                                                 {controls?.checkbox ? (
@@ -1025,20 +1243,20 @@ export function VisualAttributesEditor({
                                                         }}
                                                         aria-label={flagLabel}
                                                         checked={flagCheckbox.checked}
-                                                        disabled={applying}
+                                                        disabled={applying || convertingRaw}
                                                         onChange={flagCheckbox.onChange}
                                                     />
                                                 )}
                                             </span>
                                         </Tooltip>
                                     )}
-                                    {(control || booleanOnly) && !field.complex && (
+                                    {!cssValue && (control || booleanOnly) && !field.complex && (
                                         <Tooltip text={toggleLabel}>
                                             <button
                                                 type="button"
                                                 aria-label={toggleLabel}
                                                 aria-pressed={showRaw}
-                                                disabled={applying}
+                                                disabled={applying || convertingRaw}
                                                 onClick={() => toggleRaw(field)}
                                             >
                                                 <ActionIcon name={showRaw ? 'attributes' : 'code'} />
@@ -1049,7 +1267,7 @@ export function VisualAttributesEditor({
                                         <button
                                             type="button"
                                             aria-label={`Удалить: ${label}`}
-                                            disabled={applying}
+                                            disabled={applying || convertingRaw}
                                             onClick={() => remove(field)}
                                         >
                                             <ActionIcon name="remove" />
@@ -1067,7 +1285,7 @@ export function VisualAttributesEditor({
                     <Add
                         id={`${draftId}-add`}
                         label="Добавить атрибут"
-                        disabled={applying}
+                        disabled={applying || convertingRaw}
                         options={available.map((field) => ({
                             value: field.name,
                             label: field.description?.trim() || field.name,
@@ -1078,15 +1296,15 @@ export function VisualAttributesEditor({
                 <CodeMirror
                     className="mdx-attribute-opening-editor"
                     aria-label="Открывающий тег компонента"
-                    value={hasPendingEdits && openingPreview?.base === value ? openingPreview.rendered : value}
-                    readOnly={applying}
+                    value={hasPendingEdits && currentPreview ? openingPreview.rendered : value}
+                    readOnly={applying || convertingRaw || pendingScalars > 0 || (hasPendingEdits && !currentPreview)}
                     onChange={(next) => {
-                        valueRef.current = next;
-                        setValue(next);
+                        setOpeningValue(next);
                         setOpeningPreview(undefined);
                         setChosenFields([]);
                         setRemoved([]);
                         setRenames(new Map());
+                        setScalarInputs({});
                         setRawEdits({});
                         setJsonEdits({});
                         setError(undefined);
@@ -1096,13 +1314,22 @@ export function VisualAttributesEditor({
                 />
             </Draft>
             <Apply
-                disabled={(!creating && !hasChanges && !missingRequired.size) || applying}
+                disabled={
+                    (!creating && !hasChanges && !missingRequired.size && pendingScalars === 0) ||
+                    applying ||
+                    convertingRaw
+                }
                 hasFieldErrors={Boolean(missingRequired.size)}
                 onClick={apply}
             />
             {(!inDialog || !controls?.dialog) && (
                 <Tooltip text="Закрыть атрибуты">
-                    <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={requestClose}>
+                    <button
+                        type="button"
+                        aria-label="Закрыть атрибуты"
+                        disabled={applying || convertingRaw}
+                        onClick={requestClose}
+                    >
                         <ActionIcon name="close" />
                     </button>
                 </Tooltip>
@@ -1111,12 +1338,22 @@ export function VisualAttributesEditor({
         </AttributeForm>
     );
     const confirmation = confirming && <Confirm onCancel={() => setConfirming(false)} onDiscard={onClose} />;
+    const Validate = controls?.confirmValidation ?? ConfirmValidation;
+    const validationDialog = currentValidation && (
+        <Validate
+            errors={currentValidation.errors}
+            sourceMode={currentValidation.candidate.sourceMode}
+            onCancel={() => setValidation(undefined)}
+            onContinue={acceptValidation}
+        />
+    );
 
     if (inDialog) {
         return (
             <Dialog title={title} onClose={requestClose}>
                 <AttributeSurface>{body}</AttributeSurface>
                 {confirmation}
+                {validationDialog}
             </Dialog>
         );
     }
@@ -1125,6 +1362,7 @@ export function VisualAttributesEditor({
         <>
             {body}
             {confirmation}
+            {validationDialog}
         </>
     );
 }

@@ -67,7 +67,7 @@ test('позиционная диагностика выделяет нужны�
     });
 });
 
-test('диагностика использует позиции перепроецированного MDX и очищается при правке', async () => {
+test('диагностика следует за тем же компонентом при правке и исчезает при его удалении', async () => {
     const source = 'Первый абзац\n\n<Same />\n\n<Same />\n';
     await open(source, ({ editor, element, diagnose }) => {
         editor.commands.insertContentAt(0, { type: 'paragraph', content: [{ type: 'text', text: 'Новый абзац' }] });
@@ -76,7 +76,14 @@ test('диагностика использует позиции перепро�
         assert.equal(second.getAttribute('data-mdx-diagnostic'), 'warning');
         assert.equal(first.hasAttribute('data-mdx-diagnostic'), false);
         editor.commands.insertContentAt(1, 'длинный ');
+        assert.equal(second.getAttribute('data-mdx-diagnostic'), 'warning');
+        assert.equal(first.hasAttribute('data-mdx-diagnostic'), false);
+        const position = editor.view.posAtDOM(second, 0);
+        const node = editor.state.doc.nodeAt(position);
+        assert.ok(node);
+        editor.view.dispatch(editor.state.tr.delete(position, position + node.nodeSize));
         assert.equal(element.querySelector('[data-mdx-diagnostic]'), null);
+        assert.equal(first.isConnected, true);
         assert.equal(editor.can().undo(), true);
     });
 });
@@ -105,5 +112,21 @@ test('ошибки без точных координат и позиции ме
         assert.deepEqual(targets?.map(({ error }) => error), errors);
         assert.equal(targets.some(({ from }) => from !== undefined), false);
         assert.equal(element.querySelector('[data-mdx-diagnostic]'), null);
+    });
+});
+
+test('подсвеченная карточка Badge показывает все сообщения и обновляет подсказку при той же серьёзности', async () => {
+    await open('<Badge />', ({ element, diagnose }) => {
+        const warning = { type: 'warning', line: 1, column: 1, message: 'Укажите цвет' };
+        const error = { type: 'error', line: 1, column: 1, reason: 'Обязательный атрибут отсутствует' };
+        const badge = () => element.querySelector('[data-mdx-component-card]');
+        diagnose([warning, error]);
+        assert.equal(badge()?.getAttribute('data-mdx-diagnostic'), 'error');
+        assert.equal(badge()?.getAttribute('title'), 'Укажите цвет\nОбязательный атрибут отсутствует');
+        diagnose([{ ...warning, message: 'Выберите допустимый цвет' }, error]);
+        assert.equal(badge()?.getAttribute('data-mdx-diagnostic'), 'error');
+        assert.equal(badge()?.getAttribute('title'), 'Выберите допустимый цвет\nОбязательный атрибут отсутствует');
+        diagnose([]);
+        assert.equal(badge()?.hasAttribute('title'), false);
     });
 });
