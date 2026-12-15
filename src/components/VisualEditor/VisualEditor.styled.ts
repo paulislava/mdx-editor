@@ -358,6 +358,10 @@ export const Surface = styled.div`
         content: ' ▾';
     }
 
+    .tiptap [data-mdx-image-card] img[hidden] {
+        display: none;
+    }
+
     .tiptap [data-mdx-image-card] img:not([hidden]) {
         display: block;
         margin-block-start: 8px;

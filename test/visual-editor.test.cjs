@@ -640,6 +640,9 @@ test('visual component attributes can be opened and only their opening tag is ed
 
 test('JSX images reveal their static source only when expanded and keep MDX unchanged', async () => {
     const container = document.createElement('div');
+    const imageReset = document.createElement('style');
+    imageReset.textContent = 'img { display: block; }';
+    document.head.append(imageReset);
     document.body.append(container);
     const root = createRoot(container);
     const changes = [];
@@ -663,6 +666,7 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
             const image = card.querySelector('img');
             assert.equal(toggle.getAttribute('aria-expanded'), 'false');
             assert.equal(image.hidden, true);
+            assert.equal(getComputedStyle(image).display, 'none');
             assert.equal(image.hasAttribute('src'), false);
             await act(async () => toggle.click());
             assert.equal(toggle.getAttribute('aria-expanded'), 'true');
@@ -672,6 +676,7 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
             await act(async () => toggle.click());
             assert.equal(toggle.getAttribute('aria-expanded'), 'false');
             assert.equal(image.hidden, true);
+            assert.equal(getComputedStyle(image).display, 'none');
         }
         assert.ok(content.querySelector('img[src="/markdown.png"]:not([hidden])'));
         assert.equal(content.querySelectorAll('[data-mdx-component-card]').length, 3);
@@ -679,6 +684,7 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
     } finally {
         await act(async () => root.unmount());
         container.remove();
+        imageReset.remove();
     }
 });
 
