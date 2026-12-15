@@ -62,10 +62,11 @@ test('атрибуты без метаданных и spread доступны д
 
 
 test('перечисления и добавление атрибута используют контролы приложения', async () => {
-    const source = '<Card variant="one" />';
+    const source = '<Card variant="one" appearance="dark" />';
     const draft = await createAttributeDraft(source, source);
     const attributeDefinitions = [
         { name: 'variant', type: 'string', possibleValues: ['one', 'two'], description: 'Вариант' },
+        { name: 'appearance', type: 'enum', possibleValues: ['outlined', 'dark'], description: 'Оформление' },
         { name: 'active', type: 'boolean', description: 'Включено' },
     ];
     const container = document.createElement('div');
@@ -80,22 +81,23 @@ test('перечисления и добавление атрибута испо
                     type: 'button', role: 'combobox', 'aria-label': label,
                     onClick: () => onChange(options.at(-1).value),
                 }),
-                select: ({ label, options, onChange }) => React.createElement('button', {
-                    type: 'button', role: 'combobox', 'aria-label': label,
+                select: ({ label, options, onChange, allowCustomValue }) => React.createElement('button', {
+                    type: 'button', role: 'combobox', 'aria-label': label, 'data-custom': allowCustomValue,
                     onClick: () => onChange(options.at(-1).value),
                 }),
             },
         })));
         const add = container.querySelector('[role="combobox"][aria-label="Добавить атрибут"]');
-        assert.ok(container.querySelector('[role="combobox"][aria-label="Вариант"]'));
+        assert.equal(container.querySelector('[role="combobox"][aria-label="Вариант"]')?.dataset.custom, 'true');
+        assert.equal(container.querySelector('[role="combobox"][aria-label="Оформление"]')?.dataset.custom, 'false');
         assert.ok(add);
         assert.equal(container.querySelector('select'), null);
         await React.act(async () => add.click());
         assert.ok(container.querySelector('input[type="checkbox"]'));
         const flag = container.querySelector('input[aria-label="Флаг: Включено"]');
-        assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить true');
-        await React.act(async () => flag.click());
         assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить false');
+        await React.act(async () => flag.click());
+        assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить true');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();
@@ -396,6 +398,83 @@ test('raw различает число и строку из цифр', async ()
         });
         await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
         assert.equal(applied, '<Card numeric={123} label="123" />');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('GraphQL typename is hidden and cannot be added as a custom MDX attribute', async () => {
+    const source = '<Card __typename="CardData" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const names = ['__typename', 'title'];
+    let options;
+    let opening;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft,
+            attributeDefinitions: [{ name: '__typename', required: true }, { name: 'title', type: 'string' }],
+            onApply: async (_source, result) => { opening = result; },
+            onClose() {},
+            controls: {
+                add: ({ label, options: next, onChange }) => {
+                    options = next;
+                    return React.createElement('button', {
+                        type: 'button', 'aria-label': label, onClick: () => onChange(names.shift()),
+                    });
+                },
+            },
+        })));
+        const add = container.querySelector('[aria-label="Добавить атрибут"]');
+        assert.equal(container.querySelector('[aria-label="Поля атрибутов"]').textContent.includes('__typename'), false);
+        assert.deepEqual(options.map(option => option.value), ['title']);
+        await React.act(async () => add.click());
+        assert.match(container.textContent, /Введите допустимое имя атрибута/);
+        await React.act(async () => add.click());
+        const input = container.querySelector('textarea[aria-label="title"], input[aria-label="title"]');
+        assert.ok(input);
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set;
+        await React.act(async () => {
+            setter.call(input, 'Тест');
+            input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        });
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.match(opening, /__typename="CardData"/);
+        assert.match(opening, /title="Тест"/);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('adding a boolean attribute checks it immediately and offers no text value', async () => {
+    const draft = await createAttributeDraft('<Card />', '<Card />');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let opening;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft,
+            attributeDefinitions: [{ name: 'targetBlank', type: 'boolean', possibleTypes: ['false', 'true'] }],
+            onApply: async (_source, result) => { opening = result; },
+            onClose() {},
+            controls: {
+                add: ({ label, onChange }) => React.createElement('button', {
+                    type: 'button', 'aria-label': label, onClick: () => onChange('targetBlank'),
+                }),
+            },
+        })));
+        await React.act(async () => container.querySelector('[aria-label="Добавить атрибут"]').click());
+        const checkbox = container.querySelector('input[aria-label="Флаг: targetBlank"]');
+        assert.ok(checkbox?.checked);
+        assert.equal(container.querySelector('[aria-label="targetBlank"], [aria-label="JSX-значение: targetBlank"]'), null);
+        assert.equal(document.activeElement, checkbox);
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(opening, '<Card targetBlank />');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

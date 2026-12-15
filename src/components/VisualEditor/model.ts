@@ -5,7 +5,7 @@ import { Fragment as ProseMirrorFragment, type Node as ProseMirrorNode } from '@
 import { Transform } from '@tiptap/pm/transform';
 import type { Transaction } from '@tiptap/pm/state';
 
-import { componentAttributes, componentDescription } from '../../utils/componentManifest';
+import { componentAttributes, componentDescription, GRAPHQL_TYPENAME } from '../../utils/componentManifest';
 import { CHILDREN_PROP } from '../../constants';
 import { createFragmentReference, standaloneFragmentReference } from '../../utils/fragmentMarker';
 import type { Fragment, MdxComponents } from '../Editor/Editor.types';
@@ -320,7 +320,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         const displayLabel = componentDescription(definition);
         const canHaveChildren = componentAttributes(definition).some((attribute) => attribute.name === CHILDREN_PROP);
         const leafComponent = Boolean(definition) && !canHaveChildren;
-        const attributeCount = ast.attributes?.length ?? 0;
+        const attributeCount = ast.attributes?.filter((attribute) => attribute.name !== GRAPHQL_TYPENAME).length ?? 0;
 
         if (opening.endsWith('/>')) {
             return remember(ast, {
@@ -984,7 +984,7 @@ export async function createVisualSession(
                     node.name === name ? node : node.children?.map(find).find(Boolean);
                 const node = find(root);
 
-                return node?.attributes?.length ?? 0;
+                return node?.attributes?.filter((attribute) => attribute.name !== GRAPHQL_TYPENAME).length ?? 0;
             } catch {
                 return 0;
             }

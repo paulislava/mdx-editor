@@ -18,6 +18,7 @@ import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { EditorDialog } from '../Editor/EditorErrorDialog';
 import { CodeMirror } from '../Editor/Editor.styled';
+import { GRAPHQL_TYPENAME } from '../../utils/componentManifest';
 
 import type { AttributeDraft } from './attributeSource';
 import {
@@ -330,6 +331,15 @@ function ConfirmDiscard({ onCancel, onDiscard }: AttributeDiscardProps) {
     );
 }
 
+function isBooleanAttribute(field: AttributeDefinition) {
+    const types = [field.type, ...(field.possibleTypes ?? [])].filter(Boolean);
+
+    return (
+        (types.includes('boolean') || (types.includes('true') && types.includes('false'))) &&
+        types.every((type) => ['boolean', 'true', 'false', 'null', 'undefined'].includes(String(type)))
+    );
+}
+
 export function VisualAttributesEditor({
     inDialog,
     draft,
@@ -513,7 +523,13 @@ export function VisualAttributesEditor({
                         : [],
                 ),
             );
-            const nameOf = (name: string) => (renames.get(name) ?? name).trim();
+            const nameOf = (name: string) => {
+                const next = (renames.get(name) ?? name).trim();
+
+                if (next === GRAPHQL_TYPENAME) throw new Error('Введите допустимое имя атрибута');
+
+                return next;
+            };
             const replacements = await Promise.all(
                 currentFields
                     .filter((field) => field.present)
@@ -583,7 +599,7 @@ export function VisualAttributesEditor({
     const addAttribute = (input: string) => {
         const name = input.trim();
 
-        if (!isAttributeName(name)) {
+        if (!isAttributeName(name) || name === GRAPHQL_TYPENAME) {
             setError('Введите допустимое имя атрибута');
 
             return;
@@ -597,6 +613,12 @@ export function VisualAttributesEditor({
         pendingValueFocus.current = name;
         setChosenFields((current) => [...current.filter((field) => field !== name), name]);
         setRemoved((current) => current.filter((field) => field !== name));
+        const definition =
+            fields.find((field) => field.name === name) ?? attributeDefinitions?.find((field) => field.name === name);
+
+        if (definition && isBooleanAttribute(definition)) {
+            setField(name, true, true);
+        }
         setError(undefined);
     };
 
@@ -751,9 +773,10 @@ export function VisualAttributesEditor({
                             ) ?? [];
                         const disabled = applying || field.complex;
                         const kind = jsonKind(field);
+                        const booleanOnly = isBooleanAttribute(field) && !field.complex;
                         let control: React.ReactNode;
 
-                        if (kind && !field.complex) {
+                        if (!booleanOnly && kind && !field.complex) {
                             control = (
                                 <AttributeValueEditor
                                     label={`JSON-значение: ${label}`}
@@ -772,7 +795,7 @@ export function VisualAttributesEditor({
                                     }}
                                 />
                             );
-                        } else if (options.length) {
+                        } else if (!booleanOnly && options.length) {
                             const selected =
                                 flag !== undefined || field.value === undefined ? '' : JSON.stringify(field.value);
                             const choices = options.map((option) => ({
@@ -795,14 +818,16 @@ export function VisualAttributesEditor({
                                     disabled={disabled}
                                     errorId={errorId}
                                     options={[{ value: '', label: 'Не выбрано' }, ...choices]}
+                                    allowCustomValue={types.includes('string')}
                                     onChange={(next) => setField(field.name, next ? JSON.parse(next) : undefined)}
                                 />
                             );
                         } else if (
-                            types.includes('string') ||
-                            types.includes('number') ||
-                            types.includes('boolean') ||
-                            (field.present && !field.complex)
+                            !booleanOnly &&
+                            (types.includes('string') ||
+                                types.includes('number') ||
+                                types.includes('boolean') ||
+                                (field.present && !field.complex))
                         ) {
                             const numeric = types.includes('number') && !types.includes('string');
                             const input = {
@@ -835,7 +860,7 @@ export function VisualAttributesEditor({
                             );
                         }
 
-                        const showRaw = !control || field.complex || rawMode.includes(field.name);
+                        const showRaw = rawMode.includes(field.name) || field.complex || (!booleanOnly && !control);
                         const rawLabel = field.present ? `Исходный текст: ${label}` : `JSX-значение: ${label}`;
                         const toggleLabel = showRaw ? `Показать поле: ${label}` : `Редактировать JSX: ${label}`;
 
@@ -896,7 +921,18 @@ export function VisualAttributesEditor({
                                         control
                                     )}
                                 </div>
-                                <div className="mdx-attribute-actions">
+                                <div
+                                    className="mdx-attribute-actions"
+                                    ref={(container) => {
+                                        if (!booleanOnly) return;
+                                        focusAddedValue(
+                                            field.name,
+                                            container?.querySelector<HTMLElement>(
+                                                '[role="checkbox"], input[type="checkbox"]',
+                                            ),
+                                        );
+                                    }}
+                                >
                                     {isAttributeName(field.name) && (
                                         <Tooltip text={flag === true ? 'Установить false' : 'Установить true'}>
                                             <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
@@ -917,7 +953,7 @@ export function VisualAttributesEditor({
                                             </span>
                                         </Tooltip>
                                     )}
-                                    {control && !field.complex && (
+                                    {(control || booleanOnly) && !field.complex && (
                                         <Tooltip text={toggleLabel}>
                                             <button
                                                 type="button"

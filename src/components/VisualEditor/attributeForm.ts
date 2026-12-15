@@ -1,5 +1,7 @@
 import type { Expression } from 'estree';
 
+import { GRAPHQL_TYPENAME } from '../../utils/componentManifest';
+
 export type AttributeDefinition = {
     name: string;
     required?: boolean;
@@ -168,14 +170,18 @@ export async function readAttributeFields(
     opening: string,
     definitions: readonly AttributeDefinition[],
 ): Promise<AttributeField[]> {
-    const attrs = await parseOpening(opening);
+    const attrs = (await parseOpening(opening)).filter((attribute) => attribute.name !== GRAPHQL_TYPENAME);
 
     let spread = 0;
     const entries = attrs.map((attr) => ({
         attr,
         name: attr.type === 'mdxJsxExpressionAttribute' ? `...#${++spread}` : attr.name,
     }));
-    const named = new Map(definitions.map((definition) => [definition.name, definition]));
+    const named = new Map(
+        definitions
+            .filter((definition) => definition.name !== GRAPHQL_TYPENAME)
+            .map((definition) => [definition.name, definition]),
+    );
     entries.forEach(({ name }) => {
         if (name && !named.has(name)) named.set(name, { name });
     });

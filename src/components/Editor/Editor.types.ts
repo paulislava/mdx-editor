@@ -101,6 +101,7 @@ export type AttributeSelectProps = {
     label: string;
     value: string;
     options: { value: string; label: string }[];
+    allowCustomValue?: boolean;
     disabled?: boolean;
     errorId?: string;
     onChange(value: string): void;
