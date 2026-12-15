@@ -915,3 +915,35 @@ test('dropping a handle over another value reorders rows without inserting text 
         container.remove();
     }
 });
+
+test('CSS field offers property and value completions in JSX style and ResponsiveStyle', async () => {
+    const { startCompletion, currentCompletions } = require('@codemirror/autocomplete');
+    const cases = [
+        ['<Card style={{ color: "red" }} />', 'style', 'col', 'color', 'color: in', 'inherit'],
+        ['<ResponsiveStyle S="a{color:red}" />', 'S', 'a{ col', 'color', 'a{ color: in', 'inherit'],
+    ];
+    for (const [source, field, propertyInput, property, valueInput, value] of cases) {
+        const draft = await createAttributeDraft(source, source);
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+                draft, onApply: async () => {}, onClose() {},
+            })));
+            const control = container.querySelector(`[aria-label="CSS: ${field}"]`);
+            const view = EditorView.findFromDOM(control);
+            for (const [input, option] of [[propertyInput, property], [valueInput, value]]) {
+                await React.act(async () => {
+                    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: input }, selection: { anchor: input.length } });
+                    assert.equal(startCompletion(view), true);
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                });
+                assert.ok(currentCompletions(view.state).some(item => item.label === option), `${field}: ${option}`);
+            }
+        } finally {
+            await React.act(async () => root.unmount());
+            container.remove();
+        }
+    }
+});

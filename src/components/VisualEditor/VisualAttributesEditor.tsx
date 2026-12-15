@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Extension } from '@codemirror/state';
 import { EditorView, keymap, tooltips } from '@codemirror/view';
-import { startCompletion } from '@codemirror/autocomplete';
+import { autocompletion, startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
 import { defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
@@ -262,6 +262,7 @@ function AddAttribute({ id, label, options, disabled, onChange }: AddAttributePr
 }
 
 const valueHighlighting = syntaxHighlighting(defaultHighlightStyle, { fallback: true });
+const cssAutocompletion = autocompletion();
 const javascriptExtensions = [
     javascriptLanguage.configure({ top: 'SingleExpression' }),
     indentOnInput(),
@@ -306,7 +307,7 @@ function AttributeValueEditor({
             ...(tooltipExtension ? [tooltipExtension] : []),
             ...(jsonMode ? jsonExtensions : []),
             ...(javascriptMode ? javascriptExtensions : []),
-            ...(language ? [language] : []),
+            ...(language ? [language, cssAutocompletion] : []),
         ],
         [label, jsonMode, javascriptMode, language, errorId, tooltipExtension],
     );
