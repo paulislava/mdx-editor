@@ -3,6 +3,7 @@
 import type { JSONContent } from '@tiptap/core';
 
 import type { SourceRange, SourceBlock, VisualMdxNode, VisualSource } from './model';
+import { mdxCommentBody, supportsInlineCard } from './componentLabels';
 
 const children = (node: JSONContent) => node.content ?? [];
 const sourceRange = (node: VisualMdxNode) => ({ start: node.position.start.offset, end: node.position.end.offset });
@@ -17,6 +18,13 @@ const inlineBlocks = new Set(['paragraph', 'heading', 'mdxInlineComponent', 'tab
 
 const jsxAttribute = (name: string, value: string) =>
     ` ${name}="${value.replace(/[&"<>|\r\n]/g, (character) => `&#${character.charCodeAt(0)};`)}"`;
+const isLegacyJsx = (ast: VisualMdxNode) => 'legacyJsx' in ast && ast.legacyJsx === true;
+const jsxMarkTags = new Map([
+    ['bold', 'strong'],
+    ['italic', 'em'],
+    ['underline', 'u'],
+    ['strike', 'del'],
+]);
 
 function inlineGroups(nodes: JSONContent[]) {
     const groups: { id: number | undefined; nodes: JSONContent[] }[] = [];
@@ -56,11 +64,15 @@ export function serializeVisualDocument(
         return value + source.slice(at, range.end);
     }
 
-    function textChunks(originalRaw: string) {
-        const chunks =
-            originalRaw.match(/&(?:#[xX][\da-fA-F]+|#\d+|[A-Za-z]+\d*);|\\[!-/:-@[-`{-~]|\r\n|[\s\S]/gu) ?? [];
+    function textChunks(originalRaw: string, legacyJsx = false) {
+        const pattern = legacyJsx
+            ? /[ \t]*[\r\n][ \t\r\n]*|&(?:#[xX][\da-fA-F]+|#\d+|[A-Za-z]+\d*);|[\s\S]/gu
+            : /&(?:#[xX][\da-fA-F]+|#\d+|[A-Za-z]+\d*);|\\[!-/:-@[-`{-~]|\r\n|[\s\S]/gu;
+        const chunks = originalRaw.match(pattern) ?? [];
         const decoded = chunks.map((chunk) => {
-            if (chunk[0] === '\\' && chunk.length === 2) return chunk[1];
+            if (legacyJsx && /[\t\r\n]/.test(chunk)) return ' ';
+
+            if (!legacyJsx && chunk[0] === '\\' && chunk.length === 2) return chunk[1];
 
             if (chunk[0] !== '&' || chunk.length === 1) return chunk;
 
@@ -70,8 +82,8 @@ export function serializeVisualDocument(
         return { chunks, decoded };
     }
 
-    function patchPlainText(old: string, value: string, originalRaw: string, inCell: boolean): string | undefined {
-        const { chunks, decoded } = textChunks(originalRaw);
+    function patchPlainText(old: string, value: string, originalRaw: string, inCell: boolean, legacyJsx: boolean) {
+        const { chunks, decoded } = textChunks(originalRaw, legacyJsx);
 
         if (decoded.join('') !== old) return undefined;
         let prefix = 0;
@@ -90,7 +102,9 @@ export function serializeVisualDocument(
             suffixUnits -= 1;
         }
         const changed = value.slice(prefix, value.length - suffix);
-        const body = changed ? inlineMarkdown([{ type: 'text', value: changed }], inCell) : '';
+        const body = legacyJsx
+            ? changed.replace(/[&<>{}]/g, (character) => `&#${character.charCodeAt(0)};`)
+            : changed && inlineMarkdown([{ type: 'text', value: changed }], inCell);
 
         return chunks.slice(0, prefixUnits).join('') + body + chunks.slice(suffixUnits).join('');
     }
@@ -101,7 +115,7 @@ export function serializeVisualDocument(
             if (node.type === 'text' || node.type === 'inlineCode') leaves.push(node);
             else if (
                 ['strong', 'emphasis', 'delete', 'link'].includes(node.type) ||
-                (node.type === 'mdxJsxTextElement' && node.name === 'a')
+                (node.type === 'mdxJsxTextElement' && (node.name === 'a' || isLegacyJsx(node)))
             ) {
                 node.children?.forEach(collect);
             }
@@ -140,7 +154,7 @@ export function serializeVisualDocument(
 
                         if (test?.type === 'inlineCode' && test.value === next.text) text = candidate;
                     }
-                } else text = patchPlainText(previous.text, next.text, originalRaw, inCell);
+                } else text = patchPlainText(previous.text, next.text, originalRaw, inCell, isLegacyJsx(leaf));
 
                 if (text === undefined) return undefined;
                 replacements.push({ start, end, text });
@@ -150,10 +164,59 @@ export function serializeVisualDocument(
         return patch(sourceRange(ast), replacements);
     }
 
+    function patchLegacyJsxMarks(ast: VisualMdxNode, nodes: JSONContent[]) {
+        if (!isLegacyJsx(ast) || ast.name === 'a' || ast.name === 'br') return undefined;
+
+        if (nodes.some((node) => node.type !== 'text' || marks(node).some((mark) => !jsxMarkTags.has(mark.type)))) {
+            return undefined;
+        }
+
+        function leafText(node: VisualMdxNode): ReturnType<typeof textChunks>[] {
+            if (node.type === 'text') return [textChunks(slice(sourceRange(node)), true)];
+
+            return node.children?.flatMap(leafText) ?? [];
+        }
+
+        const leaves = leafText(ast);
+        const chunks = leaves.flatMap((leaf) => leaf.chunks);
+        const decoded = leaves.flatMap((leaf) => leaf.decoded);
+
+        if (decoded.join('') !== nodes.map((node) => node.text).join('')) return undefined;
+
+        let index = 0;
+        const formatted = [];
+        for (const node of nodes) {
+            const start = index;
+            let length = 0;
+
+            while (length < node.text.length) length += decoded[index++].length;
+
+            if (length !== node.text.length) return undefined;
+
+            const literal = chunks.slice(start, index).join('');
+            formatted.push(
+                marks(node).reduceRight((text, mark) => {
+                    const tag = jsxMarkTags.get(mark.type);
+
+                    return `<${tag}>${text}</${tag}>`;
+                }, literal),
+            );
+        }
+
+        return formatted.join('');
+    }
+
     function inlineContent(node: JSONContent, before?: JSONContent) {
         if (mode !== 'preserve') return inlineMarkdown(inlineAst(children(node), isCell(node)), isCell(node));
-        const oldGroups = new Map(inlineGroups(children(before ?? {})).map((group) => [group.id, group.nodes]));
+        const originalGroups = inlineGroups(children(before ?? {}));
+        const oldGroups = new Map(originalGroups.map((group) => [group.id, group.nodes]));
         const groups = inlineGroups(children(node));
+        const tracked = tracking(node);
+        const preserveGaps =
+            tracked &&
+            isLegacyJsx(tracked.ast) &&
+            groups.length === originalGroups.length &&
+            groups.every((group, index) => group.id === originalGroups[index].id && spans.has(group.id));
         const seen = new Set<number>();
         const bySpan = new Map<number, typeof groups>();
         groups.forEach((group) => {
@@ -196,23 +259,36 @@ export function serializeVisualDocument(
             }
         });
 
-        return groups
-            .map((group) => {
-                if (unchangedParts.has(group)) return unchangedParts.get(group);
-                const { id, nodes } = group;
-                const previous = oldGroups.get(id);
-                const span = !seen.has(id) && previous && spans.get(id);
-                seen.add(id);
+        const values = groups.map((group) => {
+            if (unchangedParts.has(group)) return unchangedParts.get(group);
+            const { id, nodes } = group;
+            const previous = oldGroups.get(id);
+            const span = !seen.has(id) && previous && spans.get(id);
+            seen.add(id);
 
-                if (span && equal(previous, nodes)) return slice(span);
+            if (span && equal(previous, nodes)) return slice(span);
 
-                if (span) {
-                    const text = patchInlineLeaf(span.ast, previous, nodes, isCell(node));
+            if (span) {
+                const text =
+                    patchInlineLeaf(span.ast, previous, nodes, isCell(node)) ?? patchLegacyJsxMarks(span.ast, nodes);
 
-                    if (text !== undefined) return text;
-                }
+                if (text !== undefined) return text;
+            }
 
-                return inlineMarkdown(inlineAst(nodes, isCell(node)), isCell(node));
+            return inlineMarkdown(inlineAst(nodes, isCell(node)), isCell(node));
+        });
+
+        if (!preserveGaps) return values.join('');
+
+        return values
+            .map((value, index) => {
+                if (!index) return value;
+
+                // JSX layout whitespace can have no visible text node.
+                const previous = spans.get(groups[index - 1].id);
+                const current = spans.get(groups[index].id);
+
+                return source.slice(previous.end, current.start) + value;
             })
             .join('');
     }
@@ -412,7 +488,26 @@ export function serializeVisualDocument(
 
             if (index > 0) {
                 const adjacent = previousIndex >= 0 && oldIndex === previousIndex + 1;
-                result += adjacent ? source.slice(before[previousIndex].end, tracked.start) : separator;
+                const last = current[index - 1];
+                const insertedComment =
+                    previousIndex < 0 &&
+                    last.type === 'mdxBlock' &&
+                    !last.attrs.commentSeparated &&
+                    mdxCommentBody(last.attrs.raw) !== undefined;
+                const firstInline =
+                    insertedComment &&
+                    node.type === 'paragraph' &&
+                    children(node).find((child) => child.type !== 'text');
+                const cardParagraph =
+                    firstInline &&
+                    firstInline.type === 'mdxInline' &&
+                    firstInline.attrs.componentCard &&
+                    supportsInlineCard(firstInline.attrs.label, firstInline.attrs.raw);
+                const newLabel =
+                    insertedComment && (node.type === 'mdxComponent' || node.attrs?.componentCard || cardParagraph);
+
+                if (adjacent) result += source.slice(before[previousIndex].end, tracked.start);
+                else result += newLabel ? lineEnd : separator;
             } else if (inComponent && oldIndex !== 0 && !/\r?\n$/.test(result)) {
                 result += separator;
             }
@@ -530,20 +625,33 @@ export function serializeVisualDocument(
 
         if (node.type === 'mdxComponent') {
             const { opening, closing } = node.attrs;
+            const blocks = children(node);
+            const [first] = blocks;
+            const keepCompact =
+                tracked.ast.type === 'mdxJsxTextElement' &&
+                blocks.length === 1 &&
+                first.type === 'paragraph' &&
+                first.attrs?.sourceId === children(before)[0]?.attrs?.sourceId;
             const content = renderSequence(
-                children(node),
+                blocks,
                 children(before),
                 {
                     start: tracked.start + before.attrs.opening.length,
                     end: tracked.end - closing.length,
                 },
-                true,
+                !isLegacyJsx(tracked.ast) && !keepCompact,
             );
 
             return opening + content + closing;
         }
         const next = children(node);
         const old = children(before);
+
+        if ((node.type === 'listItem' || node.type === 'blockquote') && next.length !== old.length) {
+            const sourceEdit = renderContainerCommentEdit(tracked, node.type === 'listItem', old, next);
+
+            if (sourceEdit !== undefined) return sourceEdit;
+        }
 
         if (!next.length || next.length !== old.length) return undefined;
         const replacements = [];
@@ -560,6 +668,66 @@ export function serializeVisualDocument(
         }
 
         return replacements.length ? patch(tracked, replacements) : undefined;
+    }
+
+    function renderContainerCommentEdit(
+        tracked: SourceBlock,
+        listItem: boolean,
+        old: JSONContent[],
+        next: JSONContent[],
+    ) {
+        const previous = old.filter(meaningfulBlock);
+        const current = next.filter(meaningfulBlock);
+        const index = previous.findIndex((child, offset) => child.attrs?.sourceId !== current[offset]?.attrs?.sourceId);
+        const adding = current.length === previous.length + 1;
+
+        if (index < 0 || (!adding && current.length + 1 !== previous.length)) return undefined;
+        const comment = (adding ? current : previous)[index];
+        const successors = (adding ? current : previous).filter((_, offset) => offset !== index);
+        const remaining = adding ? previous : current;
+
+        if (comment.type !== 'mdxBlock' || mdxCommentBody(comment.attrs.raw) === undefined) return undefined;
+
+        if (successors.some((child, offset) => child.attrs?.sourceId !== remaining[offset]?.attrs?.sourceId)) {
+            return undefined;
+        }
+        const anchor = remaining[index] && tracking(remaining[index]);
+
+        if (!anchor) return undefined;
+        const oldComment = tracking(comment);
+        const lineStart =
+            Math.max(source.lastIndexOf('\n', anchor.start - 1), source.lastIndexOf('\r', anchor.start - 1)) + 1;
+        let prefix = source.slice(lineStart, anchor.start);
+
+        if (listItem && tracked.start >= lineStart) {
+            const marker = source.slice(tracked.start, anchor.start);
+
+            if (/^(?:[*+-]|\d+[.)])[ \t]+$/.test(marker)) {
+                prefix = source.slice(lineStart, tracked.start) + ' '.repeat(marker.length);
+            }
+        }
+        const edit = adding
+            ? { start: anchor.start, end: anchor.start, text: comment.attrs.raw + lineEnd + prefix }
+            : oldComment && { start: oldComment.start, end: anchor.start, text: '' };
+
+        if (!edit) return undefined;
+        const replacements = [edit];
+
+        for (const [offset, child] of remaining.entries()) {
+            if (!equal(child, successors[offset])) {
+                const originalChild = tracking(child);
+
+                if (!originalChild) return undefined;
+                const text = renderBlock(adding ? successors[offset] : child, originalChild);
+
+                replacements.push({ start: originalChild.start, end: originalChild.end, text });
+            }
+        }
+
+        return patch(
+            tracked,
+            replacements.sort((first, second) => first.start - second.start),
+        );
     }
 
     function renderBlock(node: JSONContent, tracked: SourceBlock | null = tracking(node)): string {

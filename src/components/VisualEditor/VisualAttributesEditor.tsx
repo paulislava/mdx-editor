@@ -5,7 +5,7 @@ import { startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
-import styled from 'styled-components';
+import styled, { css } from 'styled-components';
 
 import type {
     AddAttributeProps,
@@ -35,12 +35,24 @@ import {
 } from './attributeForm';
 import { AttributeSurface, LinkControls } from './VisualEditor.styled';
 
-const Draft = styled.div`
+const Draft = styled.div<{ $scroll: boolean }>`
     flex: 0 0 100%;
     order: -1;
-    max-height: min(60vh, 520px);
-    overflow: auto;
-    padding: 0 2px 4px;
+    min-width: 0;
+    padding: 4px;
+
+    ${({ $scroll }) =>
+        $scroll &&
+        css`
+            max-height: min(60vh, 520px);
+            overflow: auto;
+        `}
+
+    .mdx-attribute-name-field {
+        display: grid;
+        gap: 4px;
+        margin-block-end: 12px;
+    }
 
     > [aria-label='Поля атрибутов'] {
         display: grid;
@@ -57,6 +69,8 @@ const Draft = styled.div`
 
     .mdx-attribute-label {
         grid-column: 1 / -1;
+        font-size: ${({ theme }) => theme.fontSizes?.[2] || '1.4rem'};
+        font-weight: ${({ theme }) => theme.fontWeights?.semiBold || 600};
     }
 
     .mdx-attribute-error {
@@ -70,6 +84,7 @@ const Draft = styled.div`
         padding-inline: 2px;
         border-color: transparent;
         background: transparent;
+        font: inherit;
     }
 
     && .mdx-attribute-name:focus-visible {
@@ -110,10 +125,26 @@ const Draft = styled.div`
 
     .mdx-attribute-value-editor {
         min-width: 0;
+        min-height: 5.4rem;
         margin: 0;
         overflow: auto;
         border: 1px solid var(--mdx-border);
         border-radius: 4px;
+    }
+
+    && .mdx-attribute-value-editor .cm-editor {
+        font-size: ${({ theme }) => theme.fontSizes?.[2] || '1.4rem'};
+        line-height: 2rem;
+    }
+
+    && .mdx-attribute-value-editor .cm-content {
+        min-height: calc(5.4rem - 2px);
+        box-sizing: border-box;
+        padding-block: calc((5.4rem - 2px - 2rem) / 2);
+    }
+
+    && .mdx-attribute-value-editor .cm-line {
+        padding-inline: 1.6rem;
     }
 
     .mdx-attribute-opening-editor {
@@ -151,16 +182,18 @@ function AddAttribute({ id, label, options, disabled, onChange }: AddAttributePr
                 id={id}
                 aria-label={label}
                 placeholder={label}
-                list={`${id}-options`}
+                list={options.length ? `${id}-options` : undefined}
                 value={query}
                 disabled={disabled}
                 onChange={(event) => setQuery(event.currentTarget.value)}
             />
-            <datalist id={`${id}-options`}>
-                {options.map((option) => (
-                    <option key={option.value} value={option.value} label={option.label} />
-                ))}
-            </datalist>
+            {options.length > 0 && (
+                <datalist id={`${id}-options`}>
+                    {options.map((option) => (
+                        <option key={option.value} value={option.value} label={option.label} />
+                    ))}
+                </datalist>
+            )}
             <button
                 type="button"
                 disabled={disabled || !query.trim()}
@@ -187,6 +220,7 @@ function AttributeValueEditor({
     placeholder,
     jsonMode,
     errorId,
+    onCreateEditor,
 }: {
     label: string;
     value: string;
@@ -196,6 +230,7 @@ function AttributeValueEditor({
     placeholder?: string;
     jsonMode?: boolean;
     errorId?: string;
+    onCreateEditor?(editor: EditorView): void;
 }) {
     const extensions = useMemo(
         () => [
@@ -216,6 +251,7 @@ function AttributeValueEditor({
             value={value}
             readOnly={disabled}
             onChange={onChange}
+            onCreateEditor={onCreateEditor}
             placeholder={placeholder}
             extensions={extensions}
             basicSetup={false}
@@ -284,10 +320,10 @@ function ConfirmDiscard({ onCancel, onDiscard }: AttributeDiscardProps) {
         >
             <DiscardActions>
                 <button type="button" onClick={onCancel}>
-                    Продолжить редактирование
+                    Продолжить
                 </button>
                 <button type="button" onClick={onDiscard}>
-                    Закрыть без сохранения
+                    Закрыть
                 </button>
             </DiscardActions>
         </EditorDialog>
@@ -303,6 +339,7 @@ export function VisualAttributesEditor({
     onClose,
     attributeDefinitions,
     componentLabel,
+    initialComponentName,
     creating,
 }: {
     inDialog?: boolean;
@@ -310,12 +347,14 @@ export function VisualAttributesEditor({
     draft: AttributeDraft;
     controls?: AttributeControls;
     componentLabel?: string;
+    initialComponentName?: string;
     attributeDefinitions?: readonly AttributeDefinition[];
     language?: Extension;
-    onApply(source: string, opening: string): Promise<void>;
+    onApply(source: string, opening: string, componentName?: string): Promise<void>;
     onClose(): void;
 }) {
     const [value, setValue] = useState(draft.opening);
+    const [componentName, setComponentName] = useState(initialComponentName ?? '');
     const [error, setError] = useState<string>();
     const [confirming, setConfirming] = useState(false);
     const [fields, setFields] = useState<AttributeField[]>([]);
@@ -327,6 +366,7 @@ export function VisualAttributesEditor({
     const [jsonEdits, setJsonEdits] = useState<Record<string, string>>({});
     const [rawEdits, setRawEdits] = useState<Record<string, string>>({});
     const valueRef = useRef(value);
+    const pendingValueFocus = useRef<string>();
     const fieldQueue = useRef<Promise<void>>(Promise.resolve());
     valueRef.current = value;
     useEffect(() => {
@@ -410,7 +450,9 @@ export function VisualAttributesEditor({
     const available = fields.filter(
         (field) => (!field.present || removed.includes(field.name)) && !visibleNames.includes(field.name),
     );
+    const nameChanged = initialComponentName !== undefined && componentName.trim() !== initialComponentName;
     const hasChanges =
+        nameChanged ||
         value !== draft.opening ||
         removed.length > 0 ||
         chosenFields.some((name) => !fields.some((field) => field.name === name && field.present)) ||
@@ -530,7 +572,7 @@ export function VisualAttributesEditor({
         }
         setApplying(true);
         try {
-            await onApply(draft.apply(current), current);
+            await onApply(draft.apply(current), current, nameChanged ? componentName : undefined);
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
         } finally {
@@ -552,9 +594,17 @@ export function VisualAttributesEditor({
 
             return;
         }
+        pendingValueFocus.current = name;
         setChosenFields((current) => [...current.filter((field) => field !== name), name]);
         setRemoved((current) => current.filter((field) => field !== name));
         setError(undefined);
+    };
+
+    const focusAddedValue = (name: string, target: HTMLElement | null | undefined) => {
+        if (pendingValueFocus.current !== name || !target) return;
+
+        pendingValueFocus.current = undefined;
+        target.focus();
     };
 
     const remove = (field: AttributeField) => {
@@ -640,10 +690,41 @@ export function VisualAttributesEditor({
         setError(undefined);
     };
 
-    const title = `Атрибуты компонента ${componentLabel || draft.name}`;
+    const caption = initialComponentName ? `${draft.name} · ${initialComponentName}` : componentLabel || draft.name;
+    const title = `Атрибуты компонента ${caption}`;
+    const nameInput = {
+        id: `${draftId}-component-name`,
+        type: 'text' as const,
+        multiline: false,
+        label: 'Название компонента',
+        value: componentName,
+        disabled: applying,
+        onChange(next: string) {
+            setComponentName(next);
+            setError(undefined);
+        },
+    };
     const body = (
         <LinkControls role="group" aria-label={title}>
-            <Draft>
+            <Draft $scroll={!inDialog || !controls?.dialog}>
+                {initialComponentName !== undefined && (
+                    <div className="mdx-attribute-name-field">
+                        <label htmlFor={nameInput.id} className="mdx-attribute-label">
+                            {nameInput.label}
+                        </label>
+                        {controls?.input ? (
+                            controls.input(nameInput)
+                        ) : (
+                            <input
+                                id={nameInput.id}
+                                aria-label={nameInput.label}
+                                value={nameInput.value}
+                                disabled={nameInput.disabled}
+                                onChange={(event) => nameInput.onChange(event.currentTarget.value)}
+                            />
+                        )}
+                    </div>
+                )}
                 <div aria-label="Поля атрибутов">
                     {displayed.map((field) => {
                         const errorId = missingRequired.has(field.name) ? `${draftId}-error-${field.name}` : undefined;
@@ -684,6 +765,7 @@ export function VisualAttributesEditor({
                                     disabled={applying}
                                     errorId={errorId}
                                     jsonMode
+                                    onCreateEditor={(view) => focusAddedValue(field.name, view.contentDOM)}
                                     onChange={(next) => {
                                         setRemoved((names) => names.filter((name) => name !== field.name));
                                         setJsonEdits((edits) => ({ ...edits, [field.name]: next }));
@@ -781,7 +863,17 @@ export function VisualAttributesEditor({
                                         <span>{label}</span>
                                     )}
                                 </div>
-                                <div>
+                                <div
+                                    ref={(container) => {
+                                        if (pendingValueFocus.current !== field.name) return;
+                                        focusAddedValue(
+                                            field.name,
+                                            container?.querySelector<HTMLElement>(
+                                                '[role="combobox"], input:not([type="hidden"]), select, textarea',
+                                            ),
+                                        );
+                                    }}
+                                >
                                     {showRaw ? (
                                         <AttributeValueEditor
                                             label={rawLabel}
@@ -794,6 +886,7 @@ export function VisualAttributesEditor({
                                             disabled={applying}
                                             errorId={errorId}
                                             language={language}
+                                            onCreateEditor={(view) => focusAddedValue(field.name, view.contentDOM)}
                                             onChange={(next) => {
                                                 setRemoved((names) => names.filter((name) => name !== field.name));
                                                 setRawEdits((edits) => ({ ...edits, [field.name]: next }));
@@ -892,7 +985,7 @@ export function VisualAttributesEditor({
                     </button>
                 </Tooltip>
             )}
-            {error && <span role="alert">{error}</span>}
+            {error && (controls?.alert?.(error, () => setError(undefined)) ?? <span role="alert">{error}</span>)}
         </LinkControls>
     );
     const confirmation = confirming && <Confirm onCancel={() => setConfirming(false)} onDiscard={onClose} />;

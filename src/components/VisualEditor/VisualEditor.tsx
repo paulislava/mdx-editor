@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
-import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, useEditorState } from '@tiptap/react';
+import type { Editor as TiptapEditor, JSONContent, NodeViewProps } from '@tiptap/react';
 import { closeHistory } from '@tiptap/pm/history';
 import { GapCursor } from '@tiptap/pm/gapcursor';
-import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state';
+import { AllSelection, NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state';
 import {
     Fragment as ProseMirrorFragment,
     Slice,
@@ -39,6 +39,7 @@ import {
 import * as S from './VisualEditor.styled';
 
 type Session = Awaited<ReturnType<typeof createVisualSession>>;
+export type FragmentInsertion = { id: string; position?: number };
 
 type Props = {
     name: string;
@@ -52,14 +53,53 @@ type Props = {
     attributeControls?: EditorProps['attributeControls'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
+    componentsLoading?: boolean;
     fragments?: Fragment[];
-    fragmentInsertion?: { id: string };
+    renderFragmentAction?: EditorProps['renderFragmentAction'];
+    fragmentInsertion?: FragmentInsertion;
+    fragmentPositionReader?: React.MutableRefObject<(() => number | undefined) | undefined>;
     onFragmentHandled?(): void;
     renderErrors: MdxRenderError[];
     initialCursor?: SourceCursor;
     cursorReader?: React.MutableRefObject<(() => SourceCursor | undefined) | undefined>;
 };
 const extensions = [...visualExtensions, visualDiagnosticsExtension];
+const FragmentAction = React.createContext<EditorProps['renderFragmentAction']>(undefined);
+
+function FragmentCard({ node }: NodeViewProps) {
+    const renderAction = useContext(FragmentAction);
+    const { title, fragmentId } = node.attrs;
+
+    return (
+        <NodeViewWrapper className="mdx-fragment-card-content">
+            <span>Фрагмент: {title}</span>
+            {fragmentId && renderAction && (
+                <span
+                    data-mdx-fragment-action=""
+                    data-mdx-native-control=""
+                    onClick={(event) => event.stopPropagation()}
+                >
+                    {renderAction({ documentId: fragmentId, title })}
+                </span>
+            )}
+        </NodeViewWrapper>
+    );
+}
+
+const extensionsWithFragmentAction = extensions.map((extension) =>
+    extension.name === 'mdxFragment'
+        ? extension.extend({
+              addNodeView: () =>
+                  ReactNodeViewRenderer(FragmentCard, {
+                      attrs: ({ node }) => ({
+                          'data-mdx-fragment': '',
+                          'data-mdx-fragment-id': node.attrs.fragmentId || '',
+                          contenteditable: 'false',
+                      }),
+                  }),
+          })
+        : extension,
+);
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 const headings: HeadingLevel[] = [1, 2, 3, 4, 5, 6];
@@ -261,6 +301,51 @@ function selectedJsxHeading({ selection }: EditorState) {
     return undefined;
 }
 
+function setSelectedComponentTextStyle(editor: TiptapEditor, level: HeadingLevel | undefined) {
+    const { state } = editor;
+    const { selection, schema } = state;
+    const { $from, $to } = selection;
+    const block = $from.parent;
+
+    if (
+        !(selection instanceof TextSelection) ||
+        !$from.sameParent($to) ||
+        $from.depth < 2 ||
+        $from.node(-1).type !== schema.nodes.mdxComponent ||
+        (block.type !== schema.nodes.paragraph && block.type !== schema.nodes.heading)
+    ) {
+        return false;
+    }
+
+    const type = level ? schema.nodes.heading : schema.nodes.paragraph;
+
+    if ((type === block.type && (!level || block.attrs.level === level)) || includesMdxContent(state, false, false)) {
+        return true;
+    }
+
+    const start = selection.empty ? 0 : $from.parentOffset;
+    const end = selection.empty ? block.content.size : $to.parentOffset;
+    const beforeContent = block.content.cut(0, start);
+    const afterContent = block.content.cut(end);
+    const before = beforeContent.size ? block.type.create({ ...block.attrs, sourceId: null }, beforeContent) : null;
+    const selected = type.create(level ? { level } : null, block.content.cut(start, end));
+    const after = afterContent.size ? block.type.create({ ...block.attrs, sourceId: null }, afterContent) : null;
+    const position = $from.before();
+    const blocks = [before, selected, after].filter(Boolean);
+    const transaction = state.tr.replaceWith(position, position + block.nodeSize, blocks);
+    const from = position + (before?.nodeSize ?? 0) + 1;
+    const selectionStart = selection.empty ? from + $from.parentOffset : from;
+    const selectionEnd = selection.empty ? selectionStart : from + selected.content.size;
+    const [anchor, head] =
+        selection.anchor <= selection.head ? [selectionStart, selectionEnd] : [selectionEnd, selectionStart];
+
+    transaction.setSelection(TextSelection.create(transaction.doc, anchor, head));
+    editor.view.dispatch(transaction.scrollIntoView());
+    editor.commands.focus();
+
+    return true;
+}
+
 function VisualToolbar({
     editor,
     readOnly,
@@ -271,6 +356,7 @@ function VisualToolbar({
     validateDocument,
     insertCode,
     hasComponents,
+    componentsLoading,
     pickerOpen,
     openPicker,
 }: {
@@ -283,6 +369,7 @@ function VisualToolbar({
     validateDocument(doc: JSONContent): void;
     insertCode(): void;
     hasComponents: boolean;
+    componentsLoading?: boolean;
     pickerOpen: boolean;
     openPicker(): void;
 }) {
@@ -368,6 +455,8 @@ function VisualToolbar({
         if (headingDisabled) return;
         const level = headings.find((heading) => heading === value);
 
+        if ((level || value === 0) && setSelectedComponentTextStyle(editor, level)) return;
+
         if (level) editor.chain().focus().setHeading({ level }).run();
         else if (value === 0) editor.chain().focus().setParagraph().run();
     };
@@ -408,7 +497,7 @@ function VisualToolbar({
 
     return (
         <>
-            <S.Toolbar role="group" aria-label="Форматирование MDX">
+            <S.Toolbar data-mdx-formatting="" role="group" aria-label="Форматирование MDX">
                 <ActionTooltip text={`Отменить · ${modifier}+Z`}>
                     <button
                         aria-label="Отменить"
@@ -508,10 +597,11 @@ function VisualToolbar({
                     () => toggleVisualCodeBlock(editor),
                     !state.codeBlock && !state.canInsertCodeBlock,
                 )}
-                <ActionTooltip text="Вставить как код">
+                <ActionTooltip text="Вставить как код (E на выделении)">
                     <button
                         type="button"
                         aria-label="Вставить как код"
+                        aria-keyshortcuts="E"
                         disabled={readOnly || !state.canInsertCode}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={insertCode}
@@ -536,14 +626,14 @@ function VisualToolbar({
                         <ActionIcon name="clear" />
                     </button>
                 </ActionTooltip>
-                {hasComponents && (
+                {(hasComponents || componentsLoading) && (
                     <ActionTooltip text={`Добавить компонент · ${addComponent}`}>
                         <button
                             type="button"
                             aria-label="Добавить компонент"
                             data-mdx-add-component=""
                             aria-expanded={pickerOpen}
-                            disabled={readOnly}
+                            disabled={readOnly || componentsLoading}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={openPicker}
                         >
@@ -574,6 +664,62 @@ function VisualToolbar({
     );
 }
 
+function updateImagePreview(image: HTMLImageElement, settled = image.complete) {
+    const card = image.closest('[data-mdx-image-card]');
+    const loading = card?.querySelector<HTMLElement>('[data-mdx-image-loading]');
+    const size = card?.querySelector<HTMLElement>('[data-mdx-image-size]');
+
+    if (!loading || !size) return;
+
+    loading.hidden = image.hidden || settled;
+    size.textContent =
+        size.dataset.mdxImageSize ||
+        (settled && image.naturalWidth && image.naturalHeight && `${image.naturalWidth} × ${image.naturalHeight}`) ||
+        '';
+    size.hidden = image.hidden || !size.textContent;
+}
+
+function settleImagePreview({ target }: React.SyntheticEvent) {
+    if (target instanceof Element && target.matches('img[data-mdx-image-src]')) {
+        updateImagePreview(target as HTMLImageElement, true);
+    }
+}
+
+function placeFragment(state: EditorState, fragment: ProseMirrorNode, session: Session, position?: number) {
+    const $to = state.doc.resolve(Math.min(position ?? state.doc.content.size, state.doc.content.size));
+    const candidates: { from: number; to: number }[] = [];
+
+    if (!$to.depth) candidates.push({ from: $to.pos, to: $to.pos });
+    for (let { depth } = $to; depth > 0; depth -= 1) {
+        const parent = $to.node(depth - 1);
+
+        if (parent.type.name === 'doc' || parent.type.name === 'mdxComponent') {
+            const block = $to.node(depth);
+            const emptyParagraph = block.type.name === 'paragraph' && !block.content.size;
+            const end = $to.after(depth);
+            candidates.push({ from: emptyParagraph ? $to.before(depth) : end, to: end });
+        }
+    }
+
+    let error: unknown;
+    for (const { from, to } of candidates) {
+        try {
+            const transaction = state.tr.replaceWith(from, to, fragment);
+
+            if (transaction.doc.nodeAt(from)?.attrs.sourceId === fragment.attrs.sourceId) {
+                session.serialize(transaction.doc.toJSON());
+
+                return transaction.setSelection(NodeSelection.create(transaction.doc, from));
+            }
+        } catch (failure) {
+            // Compact JSX can allow a block in the editor schema but fail the MDX round trip.
+            error = failure;
+        }
+    }
+
+    throw error ?? new Error('Здесь нельзя вставить фрагмент.');
+}
+
 function VisualDocument({
     name,
     labelId,
@@ -583,11 +729,13 @@ function VisualDocument({
     attributeControls,
     attributeLanguage,
     components,
+    componentsLoading,
     sourceValue,
     initialCursor,
     cursorReader,
     renderErrors,
     fragmentInsertion,
+    fragmentPositionReader,
     onFragmentHandled,
     onChange,
     onAttributeApplied,
@@ -600,17 +748,21 @@ function VisualDocument({
     attributeControls?: EditorProps['attributeControls'];
     attributeLanguage?: Extension;
     components?: MdxComponents | null;
+    componentsLoading?: boolean;
     sourceValue: string;
     renderErrors: MdxRenderError[];
     initialCursor?: SourceCursor;
     cursorReader?: React.MutableRefObject<(() => SourceCursor | undefined) | undefined>;
-    fragmentInsertion?: { id: string };
+    fragmentInsertion?: FragmentInsertion;
+    fragmentPositionReader: Props['fragmentPositionReader'];
     onFragmentHandled?(): void;
     onChange(source: string): void;
     onAttributeApplied: Props['onAttributeApplied'];
 }) {
     const [error, setError] = useState<string | null>(null);
     const [pickerOpen, setPickerOpen] = useState(false);
+    const pickerOpenedWithFocus = useRef(false);
+    const dismissError = () => setError(null);
     const componentNames = useMemo(
         () =>
             Object.keys(components ?? {})
@@ -635,12 +787,14 @@ function VisualDocument({
         position: number;
         sourceId: number;
         creating: boolean;
+        componentName: string;
     }>();
     const lastContent = useRef<JSONContent>(session.content);
     const handledFragment = useRef<typeof fragmentInsertion>();
+    const editorExtensions = useContext(FragmentAction) ? extensionsWithFragmentAction : extensions;
     const editor = useEditor(
         {
-            extensions,
+            extensions: editorExtensions,
             content: session.content,
             immediatelyRender: false,
             editable: !readOnly,
@@ -736,6 +890,14 @@ function VisualDocument({
                     }
                     const transaction = view.state.tr;
 
+                    if (selection instanceof AllSelection) {
+                        transaction.deleteSelection().setDocAttribute('mdxCleared', true);
+                        view.dispatch(closeHistory(transaction).scrollIntoView());
+                        view.dispatch(closeHistory(view.state.tr));
+
+                        return true;
+                    }
+
                     if (selection instanceof NodeSelection && componentOpening(selection.node)) {
                         if (event.repeat) return true;
                         const id = selection.node.attrs.sourceId;
@@ -797,7 +959,7 @@ function VisualDocument({
                 }
             },
         },
-        [session],
+        [session, editorExtensions],
     );
 
     const pendingCursor = useRef(initialCursor);
@@ -823,6 +985,15 @@ function VisualDocument({
         };
     }, [cursorReader, editor, session, sourceValue]);
 
+    useLayoutEffect(() => {
+        if (!editor || !fragmentPositionReader) return undefined;
+        fragmentPositionReader.current = () => (editor.isFocused ? editor.state.selection.to : undefined);
+
+        return () => {
+            fragmentPositionReader.current = undefined;
+        };
+    }, [editor, fragmentPositionReader]);
+
     useEffect(() => {
         editor?.setEditable(!readOnly && !attributeEdit && !jsxLinkEdit, false);
     }, [editor, readOnly, attributeEdit, jsxLinkEdit]);
@@ -839,6 +1010,7 @@ function VisualDocument({
             if (editor.isEditable && !event.altKey && !event.shiftKey && !event.isComposing && activatesPicker) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
+                pickerOpenedWithFocus.current = true;
                 setPickerOpen(true);
             }
         };
@@ -877,33 +1049,16 @@ function VisualDocument({
         try {
             if (!editor.isEditable) throw new Error('Закройте редактирование атрибутов перед вставкой фрагмента.');
             const { state } = editor;
-            const { $to } = state.selection;
             const fragment = state.schema.nodeFromJSON(session.createFragment(fragmentInsertion.id));
-            let from = $to.pos;
-            let to = from;
-            for (let { depth } = $to; depth > 0; depth -= 1) {
-                const container = $to.node(depth - 1);
-
-                if (container.type.name === 'doc' || container.type.name === 'mdxComponent') {
-                    const block = $to.node(depth);
-                    const replaceEmpty = block.type.name === 'paragraph' && !block.content.size;
-                    from = replaceEmpty ? $to.before(depth) : $to.after(depth);
-                    to = $to.after(depth);
-                    break;
-                }
-            }
-            const transaction = state.tr.replaceWith(from, to, fragment);
-
-            if (transaction.doc.nodeAt(from)?.attrs.sourceId !== fragment.attrs.sourceId) {
-                throw new Error('Здесь нельзя вставить фрагмент.');
-            }
-            transaction.setSelection(NodeSelection.create(transaction.doc, from));
-            session.serialize(transaction.doc.toJSON());
+            const transaction = placeFragment(state, fragment, session, fragmentInsertion.position);
             editor.view.dispatch(closeHistory(transaction));
             editor.view.dispatch(
                 closeHistory(editor.state.tr).setMeta('skipTrailingNode', true).setMeta('addToHistory', false),
             );
             editor.view.focus();
+            const card = editor.view.nodeDOM(editor.state.selection.from);
+
+            if (card instanceof HTMLElement) card.scrollIntoView?.({ block: 'nearest' });
         } catch (failure) {
             // The incoming request is consumed once, and the editor reports its validation failure.
             // eslint-disable-next-line salute-rules/no-redundant-commit
@@ -929,7 +1084,15 @@ function VisualDocument({
             if (editor.state.doc !== doc) return;
 
             if (!draft) throw new Error('Не удалось определить границы открывающего тега.');
-            setAttributeEdit({ source, draft, position: component.position, sourceId: component.sourceId, creating });
+            const componentName = doc.nodeAt(component.position)?.attrs.commentLabel ?? '';
+            setAttributeEdit({
+                source,
+                draft,
+                position: component.position,
+                sourceId: component.sourceId,
+                creating,
+                componentName,
+            });
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : 'Не удалось открыть атрибуты компонента.');
         }
@@ -938,7 +1101,7 @@ function VisualDocument({
     const insertComponent = (componentName: string) => {
         if (!editor?.isEditable || !componentNames.includes(componentName)) return;
         const { state } = editor;
-        const { $to } = state.selection;
+        const $to = pickerOpenedWithFocus.current ? state.selection.$to : state.doc.resolve(state.doc.content.size);
         const attributes = componentAttributes(components?.[componentName]);
         const needsAttributes = attributes.some(({ name, required }) => name !== CHILDREN_PROP && required);
         const withChildren = attributes.some((attribute) => attribute.name === CHILDREN_PROP);
@@ -1074,6 +1237,7 @@ function VisualDocument({
         reference: { source: string; position: number; sourceId: number },
         source: string,
         opening: string,
+        componentName?: string,
     ) => {
         const { position, sourceId } = reference;
         const node = editor?.state.doc.nodeAt(position);
@@ -1082,17 +1246,27 @@ function VisualDocument({
             throw new Error('MDX изменился. Откройте настройки заново.');
         }
 
-        if (source !== reference.source) {
+        if (source !== reference.source || componentName !== undefined) {
+            const transaction = editor.state.tr;
+            const finalize = () =>
+                componentName === undefined ? source : session.setComponentName(transaction, position, componentName);
             const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
-            const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
-                ...node.attrs,
-                [field]: opening,
-                attributeCount: session.attributeCount(opening),
-                ...(node.attrs.label === 'img' && { imagePreview: session.imagePreview(opening) ?? null }),
-            });
-            session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
-            editor.view.dispatch(closeHistory(transaction));
-            onAttributeApplied?.(reference.source, source);
+            let result: string;
+
+            if (source !== reference.source) {
+                transaction.setNodeMarkup(position, undefined, {
+                    ...node.attrs,
+                    [field]: opening,
+                    attributeCount: session.attributeCount(opening),
+                    ...(node.attrs.label === 'img' && { imagePreview: session.imagePreview(opening) ?? null }),
+                });
+                result = session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source, finalize);
+            } else result = finalize();
+
+            if (result !== reference.source) {
+                editor.view.dispatch(closeHistory(transaction));
+                onAttributeApplied?.(reference.source, result);
+            }
         }
         closeAttributes();
     };
@@ -1116,8 +1290,12 @@ function VisualDocument({
                     validateDocument={session.serialize}
                     insertCode={insertCode}
                     hasComponents={componentNames.length > 0}
+                    componentsLoading={componentsLoading}
                     pickerOpen={pickerOpen}
-                    openPicker={() => setPickerOpen((current) => !current)}
+                    openPicker={() => {
+                        if (!pickerOpen) pickerOpenedWithFocus.current = editor.view.hasFocus();
+                        setPickerOpen(!pickerOpen);
+                    }}
                 />
             )}
             {pickerOpen && componentNames.length > 0 && !readOnly && !attributeEdit && (
@@ -1143,8 +1321,11 @@ function VisualDocument({
                         ({ name }) => name !== CHILDREN_PROP,
                     )}
                     componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
+                    initialComponentName={attributeEdit.componentName}
                     onClose={closeAttributes}
-                    onApply={async (source, opening) => applyOpening(attributeEdit, source, opening)}
+                    onApply={async (source, opening, componentName) => {
+                        applyOpening(attributeEdit, source, opening, componentName);
+                    }}
                 />
             )}
             {jsxLinkEdit && !readOnly && (
@@ -1164,11 +1345,48 @@ function VisualDocument({
                 />
             )}
             {error && (
-                <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
+                <EditorErrorDialog
+                    title="Не удалось применить правку"
+                    message={error}
+                    onClose={dismissError}
+                    closeButton={attributeControls?.closeButton?.(dismissError)}
+                />
             )}
             <EditorContent
                 data-mdx-visual-viewport=""
                 editor={editor}
+                onLoadCapture={settleImagePreview}
+                onErrorCapture={settleImagePreview}
+                onKeyDownCapture={(event) => {
+                    if (!editor?.isEditable || !(event.target instanceof Element)) return;
+
+                    if (
+                        event.key === 'e' &&
+                        !event.altKey &&
+                        !event.ctrlKey &&
+                        !event.metaKey &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing &&
+                        !event.defaultPrevented &&
+                        event.target.closest('.tiptap') &&
+                        !event.target.closest('[contenteditable="false"]') &&
+                        selectedCode(editor.state).trim()
+                    ) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        insertCode();
+
+                        return;
+                    }
+
+                    if (!event.target.matches('[data-mdx-leaf-card][tabindex]')) return;
+
+                    if ((event.key === 'Enter' || event.key === ' ') && !event.defaultPrevented) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openComponentSettings(event.target);
+                    }
+                }}
                 onClick={(event) => {
                     if (!(event.target instanceof Element)) return;
                     const toggle = event.target.closest('[data-mdx-image-toggle]');
@@ -1185,11 +1403,20 @@ function VisualDocument({
                         if (src && !expanded && !image.hasAttribute('src')) image.src = src;
                         toggle.setAttribute('aria-expanded', String(!expanded));
                         image.hidden = expanded;
+                        updateImagePreview(image);
 
                         return;
                     }
 
                     if (!editor?.isEditable) return;
+                    const leafCard = event.target.closest('[data-mdx-leaf-card]');
+
+                    if (leafCard) {
+                        event.preventDefault();
+                        openComponentSettings(leafCard);
+
+                        return;
+                    }
                     const addChild = event.target.closest('[data-mdx-add-child]');
 
                     if (addChild) {
@@ -1305,8 +1532,11 @@ export function VisualEditor({
     attributeControls,
     attributeLanguage,
     components,
+    componentsLoading,
     fragments,
     fragmentInsertion,
+    fragmentPositionReader,
+    renderFragmentAction,
     onFragmentHandled,
     renderErrors,
     initialCursor,
@@ -1349,28 +1579,32 @@ export function VisualEditor({
     return (
         <S.Surface data-mdx-visual-surface="" data-mdx-read-only={readOnly || undefined}>
             {ready ? (
-                <VisualDocument
-                    name={name}
-                    labelId={labelId}
-                    session={loaded.session}
-                    readOnly={readOnly}
-                    renderHeadingSelect={renderHeadingSelect}
-                    attributeControls={attributeControls}
-                    attributeLanguage={attributeLanguage}
-                    components={components}
-                    sourceValue={value}
-                    initialCursor={initialCursor}
-                    cursorReader={cursorReader}
-                    renderErrors={renderErrors}
-                    fragmentInsertion={fragmentInsertion}
-                    onFragmentHandled={onFragmentHandled}
-                    onAttributeApplied={onAttributeApplied}
-                    onChange={(source) => {
-                        if (source === (lastEmitted.current ?? loaded.source)) return;
-                        lastEmitted.current = source;
-                        onChange(source);
-                    }}
-                />
+                <FragmentAction.Provider value={renderFragmentAction}>
+                    <VisualDocument
+                        name={name}
+                        labelId={labelId}
+                        session={loaded.session}
+                        readOnly={readOnly}
+                        renderHeadingSelect={renderHeadingSelect}
+                        attributeControls={attributeControls}
+                        attributeLanguage={attributeLanguage}
+                        components={components}
+                        componentsLoading={componentsLoading}
+                        sourceValue={value}
+                        initialCursor={initialCursor}
+                        cursorReader={cursorReader}
+                        renderErrors={renderErrors}
+                        fragmentInsertion={fragmentInsertion}
+                        fragmentPositionReader={fragmentPositionReader}
+                        onFragmentHandled={onFragmentHandled}
+                        onAttributeApplied={onAttributeApplied}
+                        onChange={(source) => {
+                            if (source === (lastEmitted.current ?? loaded.source)) return;
+                            lastEmitted.current = source;
+                            onChange(source);
+                        }}
+                    />
+                </FragmentAction.Provider>
             ) : (
                 <S.Status role="status">Открываем визуальный режим…</S.Status>
             )}

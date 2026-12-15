@@ -64,6 +64,22 @@ test('MDX сохраняет исходные байты после открыт
     assert.ok(kinds.some((node) => node.type === 'tableCell'));
 });
 
+test('имя самостоятельной JSX-карточки сохраняется отдельным связанным комментарием', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const source = "<img src='/illustration.png' />";
+    const session = await open(source);
+    const doc = getSchema(visualExtensions).nodeFromJSON(session.content);
+    let position;
+    doc.descendants((node, offset) => { if (node.attrs.label === 'img') position = offset; });
+    assert.equal(typeof position, 'number');
+    const result = session.setComponentName(EditorState.create({ doc }).tr, position, 'Рисунок');
+    assert.equal(result, `{/* Рисунок */}\n${source}`);
+    const reopened = await open(result);
+    assert.equal(nodes(reopened.content).find((node) => node.attrs?.label === 'img').attrs.commentLabel, 'Рисунок');
+});
+
 test('правка текста компонента и ячейки таблицы меняет только соответствующие диапазоны', async () => {
     const session = await open(source);
     const doc = structuredClone(session.content);
@@ -147,6 +163,61 @@ test('обычный MDX-комментарий подписывает толь�
     const doc = structuredClone(session.content);
     edit(doc, 'Исходный текст', 'Изменённый текст');
     assert.equal(session.serialize(doc), input.replace('Исходный текст', 'Изменённый текст'));
+});
+
+test('setComponentName creates an ordinary block comment beside a nested component', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const input = 'Снаружи __точно__\n\n<Panel>\n\nДо\n\n<Badge />\n\nПосле\n\n</Panel>\n';
+    const session = await open(input);
+    const doc = getSchema(visualExtensions).nodeFromJSON(session.content);
+    const state = EditorState.create({ doc });
+    let position;
+    doc.descendants((node, offset) => {
+        if (node.attrs.label === 'Badge') position = offset;
+    });
+    assert.throws(() => session.setComponentName(state.tr, position, 'Ошибка */ вне комментария'), /не может содержать/);
+    const named = session.setComponentName(state.tr, position, 'В панели');
+    assert.equal(named, input.replace('<Badge />', '{/* В панели */}\n<Badge />'));
+    const reopened = await open(named);
+    assert.equal(nodes(reopened.content).find((node) => node.attrs?.label === 'Badge').attrs.commentLabel, 'В панели');
+});
+
+test('component titles in a Markdown list preserve markers and formatting of other items', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const original = '> 7. До __точно__\r\n> 8. <Badge />\r\n> 9. После\r\n';
+    const expected = original.replace('<Badge />', '{/* Метка */}\r\n>    <Badge />');
+    const rename = async (source, name) => {
+        const session = await open(source);
+        const doc = getSchema(visualExtensions).nodeFromJSON(session.content);
+        let position;
+        doc.descendants((node, offset) => {
+            if (node.attrs.label === 'Badge') position = offset;
+        });
+        return session.setComponentName(EditorState.create({ doc }).tr, position, name);
+    };
+    assert.equal(await rename(original, 'Метка'), expected);
+    assert.equal(await rename(expected, ''), original);
+});
+
+test('clearing a title does not associate an earlier comment separated by an empty line', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const input = '{/* Комментарий про весь раздел */}\r\n\r\n{/* Имя */}\r\n<Badge />';
+    const session = await open(input);
+    const doc = getSchema(visualExtensions).nodeFromJSON(session.content);
+    let position;
+    doc.descendants((node, offset) => {
+        if (node.attrs.label === 'Badge') position = offset;
+    });
+    const cleared = session.setComponentName(EditorState.create({ doc }).tr, position, '');
+    assert.equal(cleared, input.replace('{/* Имя */}\r\n', ''));
+    const reopened = await open(cleared);
+    assert.equal(nodes(reopened.content).find((node) => node.attrs?.label === 'Badge').attrs.commentLabel, null);
 });
 
 test('attributes remain editable after adding children to a self-closing component', async () => {
@@ -540,6 +611,16 @@ test('маркер ссылки в ограждённом коде не стан
 });
 
 
+test('визуально показывает исходник MDX-выражений, сохраняя их без изменений', async () => {
+    const input = 'До {item.title} после.\n\n{items.map(renderItem)}\n';
+    const session = await open(input);
+    assert.deepEqual(
+        nodes(session.content).filter((node) => ['mdxInline', 'mdxBlock'].includes(node.type)).map((node) => node.attrs.label),
+        ['{item.title}', '{items.map(renderItem)}'],
+    );
+    assert.equal(session.serialize(session.content), input);
+});
+
 test('комментарии и карточку ссылки можно удалить, а выражения остаются защищены', async () => {
     const { createVisualSession } = require(modelPath);
     const input = 'До {/* inline */} текст <!-- html --> и {value}.\n\n{/* block */}\n\n<!-- html block -->\n\n{/* mdx-fragment:id-1 */}\n\nПосле\n';
@@ -552,8 +633,8 @@ test('комментарии и карточку ссылки можно уда�
     assert.ok(result.includes('{value}'));
     assert.equal(session.serialize(session.content), input);
     const expressionRemoved = structuredClone(doc);
-    const paragraph = expressionRemoved.content.find(node => node.type === 'paragraph' && nodes(node).some(child => child.attrs?.label === 'Выражение MDX'));
-    paragraph.content = paragraph.content.filter(child => child.attrs?.label !== 'Выражение MDX');
+    const paragraph = expressionRemoved.content.find(node => node.type === 'paragraph' && nodes(node).some(child => child.attrs?.raw === '{value}'));
+    paragraph.content = paragraph.content.filter(child => child.attrs?.raw !== '{value}');
     assert.throws(() => session.serialize(expressionRemoved));
 });
 

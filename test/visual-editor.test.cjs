@@ -295,13 +295,15 @@ test('the editor and preview request native fullscreen and restore their windowe
     let nativeElement = null;
     let requests = 0;
     let exits = 0;
+    const fullscreenOptions = [];
     const change = (element) => {
         nativeElement = element;
         document.dispatchEvent(new window.Event('fullscreenchange'));
     };
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => nativeElement });
-    page.requestFullscreen = async () => {
+    page.requestFullscreen = async (options) => {
         requests += 1;
+        fullscreenOptions.push(options);
         change(page);
     };
     document.exitFullscreen = async () => {
@@ -331,6 +333,7 @@ test('the editor and preview request native fullscreen and restore their windowe
         await act(async () => button('Предпросмотр').click());
         await act(async () => button('Развернуть предпросмотр').click());
         assert.equal(requests, 2);
+        assert.deepEqual(fullscreenOptions, [{ navigationUI: 'hide' }, { navigationUI: 'hide' }]);
         await act(async () => change(null));
         assert.ok(button('Развернуть предпросмотр'));
         assert.equal(button('Предпросмотр').getAttribute('aria-expanded'), 'true');
@@ -1122,6 +1125,68 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
     }
 });
 
+test('expanded JSX images show loading and real dimensions until their request settles', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const source = '<img src="/slow.png" width="640" height={480} />\n\n<img src="/failed.png" width="100%" />';
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const [slowCard, failedCard] = [...content.querySelectorAll('[data-mdx-image-card]')];
+        const [slowImage, failedImage] = [slowCard, failedCard].map((card) => card.querySelector('img'));
+        let complete = false;
+        Object.defineProperties(slowImage, {
+            complete: { get: () => complete },
+            naturalWidth: { get: () => complete ? 1280 : 0 },
+            naturalHeight: { get: () => complete ? 960 : 0 },
+        });
+        assert.equal(slowImage.style.width, '640px');
+        assert.equal(slowImage.style.height, '480px');
+        assert.equal(failedImage.style.width, '100%');
+        const slowToggle = slowCard.querySelector('button[aria-expanded]');
+        const shownStatus = (card) => card.querySelector('[role="status"]:not([hidden])');
+        const shownSize = (card) => card.querySelector('[data-mdx-image-size]:not([hidden])');
+
+        assert.equal(shownStatus(slowCard), null);
+        assert.equal(shownSize(slowCard), null);
+        await act(async () => slowToggle.click());
+        assert.equal(shownStatus(slowCard)?.textContent, 'Загрузка изображения…');
+        assert.equal(shownSize(slowCard)?.textContent, '640 × 480');
+        await act(async () => slowToggle.click());
+        assert.equal(shownStatus(slowCard), null);
+        assert.equal(shownSize(slowCard), null);
+        complete = true;
+        await act(async () => slowToggle.click());
+        assert.equal(shownStatus(slowCard), null);
+        assert.equal(shownSize(slowCard)?.textContent, '640 × 480');
+
+        const failedToggle = failedCard.querySelector('button[aria-expanded]');
+        await act(async () => failedToggle.click());
+        assert.equal(shownStatus(failedCard)?.textContent, 'Загрузка изображения…');
+        assert.equal(shownSize(failedCard)?.textContent, '100%');
+        await act(async () => failedImage.dispatchEvent(new window.Event('error')));
+        assert.equal(shownStatus(failedCard), null);
+
+        complete = false;
+        await act(async () => slowToggle.click());
+        await act(async () => slowToggle.click());
+        assert.equal(shownStatus(slowCard)?.textContent, 'Загрузка изображения…');
+        complete = true;
+        await act(async () => slowImage.dispatchEvent(new window.Event('load')));
+        assert.equal(shownStatus(slowCard), null);
+        assert.equal(shownSize(slowCard)?.textContent, '640 × 480');
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('Вставить как код converts selected MDX, preserves neighbors and supports undo', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -1149,6 +1214,14 @@ test('Вставить как код converts selected MDX, preserves neighbors 
         assert.equal(button.disabled, true);
         await act(async () => editor.commands.undo());
         assert.equal(changes.at(-1), source);
+        await act(async () => editor.commands.setTextSelection({ from: position, to: position + snippet.length }));
+        const pressE = new window.KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+        await act(async () => content.dispatchEvent(pressE));
+        assert.equal(pressE.defaultPrevented, true);
+        assert.equal(changes.at(-1), source.replace('`' + snippet + '`', snippet));
+        const withoutSelection = new window.KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+        await act(async () => content.dispatchEvent(withoutSelection));
+        assert.equal(withoutSelection.defaultPrevented, false);
     } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -1249,6 +1322,49 @@ test('leaf component card shows pointer and opens settings from the entire card'
     }
 });
 
+test('known childless cards show a plain attribute count and keep settings on the card', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '<Badge tone="green" />\n\n<Badge tone="blue"></Badge>\n\n<Unknown />\n\n<Panel />',
+            visualModeEnabled: true, defaultVisualMode: true,
+            components: { Badge: [{ name: 'tone', type: 'string' }], Panel: [{ name: 'children', type: 'ReactNode' }] },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const cards = [...content.querySelectorAll('[data-mdx-component-card]')];
+        assert.equal(cards.length, 4);
+        for (const card of cards.slice(0, 2)) {
+            const count = card.querySelector('[data-mdx-attribute-count]');
+            assert.equal(count.textContent, '1');
+            assert.equal(count.tagName, 'SPAN');
+            assert.equal(getComputedStyle(count).backgroundColor, 'rgba(0, 0, 0, 0)');
+            assert.equal(card.querySelector('[data-mdx-component-settings]'), null);
+        }
+        for (const card of cards.slice(2)) {
+            assert.ok(card.querySelector('button[data-mdx-component-settings]'));
+        }
+
+        await act(async () => cards[1].click());
+        let dialog = await waitForDialog();
+        assert.equal(dialog.querySelector('h2').textContent, 'Атрибуты компонента Badge');
+        await act(async () => dialog.querySelector('button[aria-label="Закрыть атрибуты"]').click());
+        assert.equal(cards[0].tabIndex, 0);
+        await act(async () => content.editor.commands.setNodeSelection(0));
+        await act(async () => cards[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+        dialog = await waitForDialog();
+        assert.equal(dialog.querySelector('h2').textContent, 'Атрибуты компонента Badge');
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('self-closing components offer children only when declared and preserve attributes', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -1328,6 +1444,7 @@ test('visual component completion uses the manifest and inserts one undoable com
         const content = await waitForContent(container);
         const editor = content.editor;
         await act(async () => editor.commands.setTextSelection(3));
+        await act(async () => content.focus());
         const button = container.querySelector('button[aria-label="Добавить компонент"]');
         const toolbar = container.querySelector('[aria-label="Форматирование MDX"]');
         assert.equal([...toolbar.querySelectorAll('button')].at(-1) === button, true);
@@ -1402,6 +1519,30 @@ test('Windows displays Ctrl+Space and opens the component picker with it', async
     }
 });
 
+test('component picker appends to the document when the editor has no focus', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const source = 'Первый\n\nПоследний\n';
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: { Card: [] }, onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const trigger = container.querySelector('button[aria-label="Добавить компонент"]');
+        await act(async () => content.editor.commands.setTextSelection(3));
+        await act(async () => trigger.focus());
+        await act(async () => trigger.click());
+        await act(async () => (await waitForDialog()).querySelector('button[role="option"]').click());
+        assert.equal(changes.at(-1), 'Первый\n\nПоследний\n\n<Card />\n');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('the component picker inserts beside a code block when the cursor is inside code', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -1416,6 +1557,7 @@ test('the component picker inserts beside a code block when the cursor is inside
         })));
         const editor = (await waitForContent(container)).editor;
         await act(async () => editor.commands.setTextSelection(5));
+        await act(async () => editor.view.dom.focus());
         await act(async () => container.querySelector('button[aria-label="Добавить компонент"]').click());
         await act(async () => document.querySelector('button[role="option"]').click());
         assert.equal(changes.at(-1), source.replace('После блока', '<Card></Card>\n\nПосле блока'));
@@ -1447,6 +1589,7 @@ test('component insertion is immediate and missing required attributes are nonbl
         const content = await waitForContent(container);
         const selectComponent = async (name) => {
             await act(async () => content.editor.commands.setTextSelection(3));
+            await act(async () => content.focus());
             await act(async () => container.querySelector('button[aria-label="Добавить компонент"]').click());
             const picker = await waitForDialog();
             const option = [...picker.querySelectorAll('button[role="option"]')].find((node) => node.textContent === name);
@@ -1494,7 +1637,7 @@ test('component insertion is immediate and missing required attributes are nonbl
         assert.equal(editing.querySelector('button[aria-label="Применить атрибуты"]').dataset.mdxFieldErrors, undefined);
         await act(async () => editing.querySelector('button[aria-label="Применить атрибуты"]').click());
         assert.equal(document.querySelector('dialog[open]'), null);
-        assert.equal(changes.at(-1), 'Те<Card size={"large"} tone={"warm"} />кст');
+        assert.equal(changes.at(-1), 'Те<Card size="large" tone="warm" />кст');
         await act(async () => content.editor.commands.undo());
         await act(async () => content.editor.commands.undo());
         assert.equal(changes.at(-1), 'Текст');
@@ -1525,6 +1668,7 @@ test('component insertion in an empty list item preserves its marker and undo st
             if (node.type.name === 'paragraph' && !node.content.size && parent.type.name === 'listItem') emptyItem = position + 1;
         });
         await act(async () => editor.commands.setTextSelection(emptyItem));
+        await act(async () => editor.view.dom.focus());
         await act(async () => container.querySelector('button[aria-label="Добавить компонент"]').click());
         await act(async () => (await waitForDialog()).querySelector('button[role="option"]').click());
         const inserted = '- До\n- <Card></Card>\n- После\n';
@@ -1891,11 +2035,183 @@ test('selecting an unchanged fragment in visual mode inserts a linked card and u
     }
 });
 
+test('fragment insertion in a controlled editor reveals the new card after closing the picker', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const fragment = { Title: 'Связанный блок', Content: '**Содержимое**', documentId: 'linked-fragment' };
+    const fragments = [fragment];
+    const paragraphs = Array.from({ length: 40 }, (_, index) => `Абзац ${index + 1}.`).join('\n\n');
+    const source = `${paragraphs}\n\n<Panel>\n\nМесто вставки.\n\n</Panel>\n`;
+    const expected = source.replace('Место вставки.', 'Место вставки.\n\n{/* mdx-fragment:linked-fragment */}');
+    const changes = [];
+    const revealed = [];
+    const previousScroll = window.HTMLElement.prototype.scrollIntoView;
+    window.HTMLElement.prototype.scrollIntoView = function () {
+        if (this.dataset.mdxFragmentId === fragment.documentId) {
+            revealed.push({ element: this, hidden: Boolean(this.closest('[hidden]')) });
+        }
+    };
+    const ControlledEditor = () => {
+        const [value, setValue] = React.useState(source);
+        return React.createElement(Editor, {
+            name: 'MDX', value, visualModeEnabled: true, defaultVisualMode: true, fragments,
+            onChange: ({ target }) => {
+                changes.push(target.value);
+                setValue(target.value);
+            },
+        });
+    };
+    try {
+        await act(async () => root.render(React.createElement(ControlledEditor)));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let insertionPoint;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === 'Место вставки.') insertionPoint = pos + 1;
+        });
+        assert.ok(insertionPoint);
+        await act(async () => {
+            editor.commands.setTextSelection(insertionPoint);
+            editor.view.focus();
+        });
+        const picker = container.querySelector('button[aria-label="Фрагменты"]');
+        await act(async () => picker.click());
+        await act(async () => container.querySelector('button[aria-label="Вставить фрагмент Связанный блок"]').focus());
+        await act(async () => container.querySelector('button[aria-label="Вставить фрагмент Связанный блок"]').click());
+        assert.equal(picker.getAttribute('aria-expanded'), 'false');
+        assert.equal(changes.at(-1), expected);
+        const card = content.querySelector('[data-mdx-fragment-id="linked-fragment"]');
+        assert.equal(card?.textContent, 'Фрагмент: Связанный блок');
+        assert.equal(editor.state.selection.node.attrs.fragmentId, fragment.documentId);
+        assert.equal(revealed.length, 1);
+        assert.equal(revealed[0].element, card);
+        assert.equal(revealed[0].hidden, false);
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+        assert.equal(content.querySelector('[data-mdx-fragment-id="linked-fragment"]'), null);
+    } finally {
+        await act(async () => root.unmount());
+        window.HTMLElement.prototype.scrollIntoView = previousScroll;
+        container.remove();
+    }
+});
+
+test('a fragment inserts after a compact JSX block when its inner position cannot be serialized', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const block = '<div>первый второй третий</div>';
+    const source = `${block}\n\nПосле.\n`;
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            fragments: [{ Title: 'Проверка подписки', Content: 'Текст', documentId: 'subscription' }],
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let cursor;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === 'первый второй третий') cursor = pos + node.text.length;
+        });
+        assert.ok(cursor);
+        await act(async () => {
+            editor.commands.setTextSelection(cursor);
+            editor.view.focus();
+        });
+        await act(async () => container.querySelector('button[aria-label="Фрагменты"]').click());
+        await act(async () => container.querySelector('button[aria-label="Вставить фрагмент Проверка подписки"]').click());
+        assert.equal(document.querySelector('dialog[open]')?.textContent, undefined);
+        assert.equal(changes.at(-1), `${block}\n\n{/* mdx-fragment:subscription */}\n\nПосле.\n`);
+        assert.equal(content.querySelector('[data-mdx-fragment-id="subscription"]')?.textContent, 'Фрагмент: Проверка подписки');
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('an unfocused editor inserts the chosen linked fragment at the end in either mode', async () => {
+    const { EditorView } = require('@codemirror/view');
+    const source = 'Первый абзац.\n\nПоследний абзац.';
+    for (const visual of [true, false]) {
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const changes = [];
+        try {
+            await act(async () => root.render(React.createElement(Editor, {
+                name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: visual,
+                fragments: [{ Title: 'Проверка', Content: 'Текст', documentId: 'late-fragment' }],
+                onChange: ({ target }) => changes.push(target.value),
+            })));
+            if (visual) {
+                const { editor } = await waitForContent(container);
+                await act(async () => editor.commands.setTextSelection(2));
+                assert.equal(editor.isFocused, false);
+            } else {
+                const code = EditorView.findFromDOM(container.querySelector('.cm-content'));
+                await act(async () => code.dispatch({ selection: { anchor: 2 } }));
+                assert.equal(code.hasFocus, false);
+            }
+            await act(async () => container.querySelector('button[aria-label="Фрагменты"]').click());
+            await act(async () => container.querySelector('button[aria-label="Вставить фрагмент Проверка"]').click());
+            assert.match(changes.at(-1), /^Первый абзац\.\n\nПоследний абзац\.\n\n\{\/\* mdx-fragment:late-fragment \*\/\}\n?$/);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    }
+});
+
+test('a linked fragment opens its related record without changing selection or removal', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const opened = [];
+    const changes = [];
+    const marker = '{/* mdx-fragment:related-entry */}';
+    const source = `До.\n\n${marker}\n\nНеизменённая копия.`;
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            fragments: [{ Content: 'Неизменённая копия.', Title: 'Документ', documentId: 'related-entry' }],
+            onChange: ({ target }) => changes.push(target.value),
+            renderFragmentAction: ({ title, documentId }) => React.createElement('button', {
+                type: 'button', 'aria-label': `Открыть фрагмент ${title}`, onClick: () => opened.push(documentId),
+            }),
+        })));
+        const content = await waitForContent(container);
+        await act(async () => content.editor.commands.setTextSelection(2));
+        const [linked, copied] = content.querySelectorAll('[data-mdx-fragment]');
+        const button = linked.querySelector('button[aria-label="Открыть фрагмент Документ"]');
+        assert.ok(button);
+        assert.equal(copied.querySelector('button'), null);
+        await act(async () => button.click());
+        assert.deepEqual(opened, ['related-entry']);
+        assert.equal(content.editor.state.selection.from, 2);
+        assert.deepEqual(changes, []);
+        await act(async () => linked.click());
+        assert.equal(content.editor.state.selection.node.attrs.fragmentId, 'related-entry');
+        await act(async () => content.dispatchEvent(new window.KeyboardEvent('keydown', {
+            key: 'Delete', bubbles: true, cancelable: true,
+        })));
+        assert.equal(changes.at(-1), 'До.\n\nНеизменённая копия.');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('card titles retain the JSX name and follow preceding MDX comments on delete and Undo', async () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    const source = '# До\n\n{/* Первый */}\n<Badge tone="green" />\n\nДо {/* Второй */} <Badge /> после.\n';
+    const source =
+        '# До\n\n{/* Первый */}\n<Badge tone="green" />\n\nДо {/* Второй */} <Badge /> после.\n\n{/* Заметка */}\n';
     const changes = [];
     try {
         await act(async () => root.render(React.createElement(Editor, {
@@ -1906,14 +2222,21 @@ test('card titles retain the JSX name and follow preceding MDX comments on delet
         const content = await waitForContent(container);
         const labels = () => [...content.querySelectorAll('[data-mdx-component-card-label]')].map((node) => node.textContent);
         const counts = () => [...content.querySelectorAll('[data-mdx-attribute-count]')].map((node) => node.textContent);
+        const visibleComments = () =>
+            [...content.querySelectorAll('[data-mdx-opaque][title]')]
+                .filter((node) => getComputedStyle(node).display !== 'none')
+                .map((node) => node.title);
         assert.deepEqual(labels(), ['Badge · Первый', 'Badge · Второй']);
         assert.deepEqual(counts(), ['1', '0']);
+        assert.deepEqual(visibleComments(), ['{/* Заметка */}']);
+        assert.deepEqual(changes, []);
         const { editor } = content;
         let comment;
         editor.state.doc.descendants((node, position) => {
             if (node.attrs.raw === '{/* Первый */}') comment = position;
         });
         await act(async () => editor.commands.setNodeSelection(comment));
+        assert.deepEqual(visibleComments(), ['{/* Первый */}', '{/* Заметка */}']);
         const remove = container.querySelector('button[aria-label="Удалить комментарий"]');
         assert.ok(remove);
         await act(async () => remove.click());
@@ -1923,6 +2246,8 @@ test('card titles retain the JSX name and follow preceding MDX comments on delet
         await act(async () => editor.commands.undo());
         assert.equal(changes.at(-1), source);
         assert.deepEqual(labels(), ['Badge · Первый', 'Badge · Второй']);
+        await act(async () => editor.commands.setTextSelection(1));
+        assert.deepEqual(visibleComments(), ['{/* Заметка */}']);
     } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -2025,6 +2350,127 @@ test('Delete selects a neighboring block component and removes its nested conten
     }
 });
 
+test('Select All followed by Backspace or Delete clears protected MDX and can be undone byte for byte', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '\r\n# До\r\n\r\n{/* Карточка */}\r\n<Badge tone="green" />\r\n\r\nПосле {options.label}.\r\n\r\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const press = (key) => content.dispatchEvent(new window.KeyboardEvent('keydown', {
+            key, bubbles: true, cancelable: true,
+        }));
+        for (const key of ['Backspace', 'Delete']) {
+            await act(async () => editor.commands.selectAll());
+            await act(async () => press(key));
+            assert.equal(document.querySelector('dialog[open]'), null);
+            assert.equal(changes.at(-1), '');
+            assert.equal(editor.state.doc.childCount, 1);
+            assert.equal(editor.state.doc.firstChild.type.name, 'paragraph');
+            assert.equal(editor.state.doc.firstChild.content.size, 0);
+            await act(async () => editor.view.dispatch(editor.state.tr.insertText('X')));
+            assert.equal(changes.at(-1), 'X');
+            await act(async () => editor.commands.undo());
+            assert.equal(changes.at(-1), '');
+            await act(async () => editor.commands.undo());
+            assert.equal(changes.at(-1), source);
+            assert.ok(content.querySelector('[data-mdx-component-card]').textContent.includes('Badge · Карточка'));
+            if (key === 'Backspace') {
+                let range;
+                editor.state.doc.descendants((node, pos) => {
+                    if (node.attrs.raw === '{options.label}') range = { from: pos - 1, to: pos + node.nodeSize };
+                });
+                assert.ok(range);
+                await act(async () => editor.commands.setTextSelection(range));
+                await act(async () => press('Delete'));
+                const dialog = document.querySelector('dialog[open]');
+                assert.match(dialog?.textContent ?? '', /Эту правку нельзя сохранить в визуальном режиме/);
+                assert.equal(changes.at(-1), source);
+                await act(async () => dialog.querySelector('button').click());
+            }
+        }
+        await act(async () => editor.commands.redo());
+        assert.equal(changes.at(-1), '');
+        await act(async () => editor.commands.insertContent('Новый документ'));
+        assert.equal(changes.at(-1), 'Новый документ');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('component name in attribute popup edits only the adjacent MDX comment', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source =
+        '# До\r\n\r\n{/* Старое название */}\r\n<Badge tone="green" />\r\n\r\nДо <Badge /> после.\r\n\r\n{/* Заметка */}\r\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const openCard = async (index) => {
+            await act(async () => content.querySelectorAll('[data-mdx-component-card-label]')[index].click());
+            return waitForDialog();
+        };
+        const changeInput = async (field, text) => {
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(field, text);
+                field.dispatchEvent(new window.Event('input', { bubbles: true }));
+            });
+        };
+        const apply = async (popup) => act(async () => popup.querySelector('[aria-label="Применить атрибуты"]').click());
+
+        let popup = await openCard(0);
+        const nameField = () => popup.querySelector('[aria-label="Название компонента"]');
+        assert.equal(nameField()?.value, 'Старое название');
+        assert.equal(popup.querySelector('h2').textContent, 'Атрибуты компонента Badge · Старое название');
+        await changeInput(nameField(), 'Новое название');
+        await changeInput(popup.querySelector('[aria-label="Имя атрибута: tone"]'), 'variant');
+        await apply(popup);
+        assert.equal(changes.at(-1), source.replace('Старое название', 'Новое название').replace('tone=', 'variant='));
+        assert.equal(content.querySelector('[data-mdx-component-card-label]').textContent, 'Badge · Новое название');
+        await act(async () => content.editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+
+        popup = await openCard(0);
+        await changeInput(nameField(), '');
+        await apply(popup);
+        const withoutLabel = source.replace('{/* Старое название */}\r\n', '');
+        assert.equal(changes.at(-1), withoutLabel);
+
+        popup = await openCard(1);
+        assert.equal(nameField()?.value, '');
+        await changeInput(nameField(), 'Встроенный');
+        await act(async () => popup.querySelector('[aria-label="Закрыть атрибуты"]').click());
+        const discard = [...document.querySelectorAll('dialog[open] button')].find(button =>
+            button.textContent === 'Закрыть',
+        );
+        assert.ok(discard);
+        await act(async () => discard.click());
+        assert.equal(changes.at(-1), withoutLabel);
+
+        popup = await openCard(1);
+        await changeInput(nameField(), 'Встроенный');
+        await apply(popup);
+        assert.equal(document.querySelector('dialog[open]'), null, popup.querySelector('[role="alert"]')?.textContent);
+        assert.equal(changes.at(-1), withoutLabel.replace('До <Badge', 'До {/* Встроенный */}<Badge'));
+        assert.equal(content.querySelectorAll('[data-mdx-component-card-label]')[1].textContent, 'Badge · Встроенный');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('closing changed attributes asks before discarding and never updates MDX', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -2049,13 +2495,13 @@ test('closing changed attributes asks before discarding and never updates MDX', 
         );
         assert.ok(confirm);
         assert.deepEqual(changes, []);
-        const keep = [...confirm.querySelectorAll('button')].find(button => button.textContent === 'Продолжить редактирование');
+        const keep = [...confirm.querySelectorAll('button')].find(button => button.textContent === 'Продолжить');
         await act(async () => keep.click());
         assert.equal(name.value, 'heading');
         assert.ok(popup.open);
         await act(async () => popup.dispatchEvent(new window.Event('cancel', { cancelable: true })));
         const discard = [...document.querySelectorAll('dialog[open] button')].find(button =>
-            button.textContent === 'Закрыть без сохранения',
+            button.textContent === 'Закрыть',
         );
         assert.ok(discard);
         await act(async () => discard.click());
@@ -2186,6 +2632,177 @@ test('applying attributes preserves CRLF in Storybook and reports only new error
         await act(async () => echoValue(delayedValue));
         assert.equal(document.querySelector('iframe[title="Проверка атрибутов MDX"]'), null);
         assert.deepEqual(errors, ['Новая ошибка']);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('heading inside a div does not style the component wrapper', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changed = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '<div>testasdasdasd</div>', visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changed.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let position;
+        editor.state.doc.descendants((node, pos) => { if (node.text === 'testasdasdasd') position = pos; });
+        await act(async () => editor.commands.setTextSelection({ from: position, to: position + 13 }));
+        const style = container.querySelector('select[aria-label="Стиль текста"]');
+        await act(async () => { style.value = '2'; style.dispatchEvent(new window.Event('change', { bubbles: true })); });
+        const wrapper = content.querySelector('[data-mdx-component]');
+        assert.ok(!wrapper.closest('h2'), 'карточка компонента не должна становиться заголовком');
+        assert.equal(wrapper.querySelector('h2')?.textContent, 'testasdasdasd');
+        assert.equal(changed.at(-1), '<div>\n\n## testasdasdasd\n\n</div>');
+        assert.equal(style.value, '2');
+        await act(async () => { style.value = '0'; style.dispatchEvent(new window.Event('change', { bubbles: true })); });
+        assert.equal(wrapper.querySelector('h2'), null);
+        assert.equal(wrapper.querySelector('p').textContent, 'testasdasdasd');
+        assert.equal(changed.at(-1), '<div>\n\ntestasdasdasd\n\n</div>');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('heading style applies only to selected text inside a div', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changed = [];
+    const source = "Снаружи\n\n<div className='example'>первый второй третий</div>\n\nДо <span>строка</span> после";
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changed.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let position;
+        editor.state.doc.descendants((node, pos) => { if (node.text === 'первый второй третий') position = pos; });
+        await act(async () => editor.commands.setTextSelection({ from: position + 7, to: position + 13 }));
+        const style = container.querySelector('select[aria-label="Стиль текста"]');
+        await act(async () => { style.value = '2'; style.dispatchEvent(new window.Event('change', { bubbles: true })); });
+        const wrapper = content.querySelector('[data-mdx-component]');
+        assert.ok(!wrapper.closest('h2'));
+        assert.equal(wrapper.querySelector('h2')?.textContent, 'второй');
+        assert.equal(wrapper.querySelector('[data-mdx-component-content]').textContent, 'первый второй третий');
+        assert.equal(changed.at(-1), source.replace('>первый второй третий</div>', '>\n\nпервый&#x20;\n\n## второй\n\n&#x20;третий\n\n</div>'));
+        assert.equal(content.querySelector('p [data-mdx-component] [data-mdx-component-content]').textContent, 'строка');
+
+        editor.state.doc.descendants((node, pos) => { if (node.text === 'второй') position = pos; });
+        await act(async () => editor.commands.setTextSelection({ from: position + 1, to: position + 4 }));
+        await act(async () => { style.value = '0'; style.dispatchEvent(new window.Event('change', { bubbles: true })); });
+        const inner = wrapper.querySelector('[data-mdx-component-content]');
+        assert.deepEqual(Array.from(inner.children, (block) => [block.tagName, block.textContent]), [
+            ['P', 'первый '], ['H2', 'в'], ['P', 'тор'], ['H2', 'ой'], ['P', ' третий'],
+        ]);
+        assert.equal(changed.at(-1), source.replace('>первый второй третий</div>', '>\n\nпервый&#x20;\n\n## в\n\nтор\n\n## ой\n\n&#x20;третий\n\n</div>'));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('standalone JSX cards accept text immediately before and after the card', async () => {
+    for (const source of ['<ResponsiveStyle />', '<img src="/favicon.ico" width={48} />']) {
+        for (const before of [true, false]) {
+            const container = document.createElement('div');
+            document.body.append(container);
+            const root = createRoot(container);
+            const changes = [];
+            try {
+                await act(async () => root.render(React.createElement(Editor, {
+                    name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+                    onChange: ({ target }) => changes.push(target.value),
+                })));
+                const content = await waitForContent(container);
+                const editor = content.editor;
+                let edge;
+                editor.state.doc.descendants((node, pos) => {
+                    if (node.attrs.componentCard) edge = before ? pos : pos + node.nodeSize;
+                });
+                assert.ok(edge !== undefined);
+                assert.deepEqual(changes, []);
+                await act(async () => editor.commands.setTextSelection(edge));
+                await act(async () => editor.view.dispatch(editor.state.tr.insertText('X')));
+                assert.equal(changes.at(-1), before ? `X${source}` : `${source}X`);
+                await act(async () => editor.commands.undo());
+                assert.equal(changes.at(-1), source);
+            } finally {
+                await act(async () => root.unmount());
+                container.remove();
+            }
+        }
+    }
+});
+
+test('typing before a standalone image keeps the label comment and exact surrounding source', async () => {
+    const card = "<img src='/illustration.png' width={48} />";
+    const source = `До\r\n\r\n{/* Иллюстрация */}\r\n${card}\r\n\r\nПосле`;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const label = () => content.querySelector('[data-mdx-image-toggle]').textContent;
+        assert.equal(label(), 'img · Иллюстрация');
+        let edge;
+        editor.state.doc.descendants((node, position) => {
+            if (node.attrs.label === 'img') edge = position;
+        });
+        assert.equal(typeof edge, 'number');
+        assert.deepEqual(changes, []);
+        await act(async () => editor.commands.setTextSelection(edge));
+        await act(async () => editor.view.dispatch(editor.state.tr.insertText('Рядом ')));
+        assert.equal(changes.at(-1), source.replace(card, `Рядом ${card}`));
+        assert.equal(label(), 'img · Иллюстрация');
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+        assert.equal(label(), 'img · Иллюстрация');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('add component stays mounted and disables insertion during a catalogue switch', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const button = () => container.querySelector('[data-mdx-add-component]');
+    const render = (components, componentsLoading) => act(async () => root.render(React.createElement(Editor, {
+        name: 'MDX',
+        value: 'Черновик',
+        visualModeEnabled: true,
+        defaultVisualMode: true,
+        components,
+        componentsLoading,
+        onChange() {},
+    })));
+    try {
+        await render({ OldCard: [] }, false);
+        await waitForContent(container);
+        const original = button();
+        assert.ok(original);
+        assert.equal(original.disabled, false);
+        await render(null, true);
+        assert.equal(button(), original);
+        assert.equal(button().disabled, true);
+        await render({ NewCard: [] }, false);
+        assert.equal(button(), original);
+        assert.equal(button().disabled, false);
     } finally {
         await act(async () => root.unmount());
         container.remove();

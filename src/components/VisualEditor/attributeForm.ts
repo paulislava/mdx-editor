@@ -175,12 +175,12 @@ export async function readAttributeFields(
         attr,
         name: attr.type === 'mdxJsxExpressionAttribute' ? `...#${++spread}` : attr.name,
     }));
-    const named = [...definitions];
+    const named = new Map(definitions.map((definition) => [definition.name, definition]));
     entries.forEach(({ name }) => {
-        if (name && !named.some((definition) => definition.name === name)) named.push({ name });
+        if (name && !named.has(name)) named.set(name, { name });
     });
 
-    return named.map((definition) => {
+    return Array.from(named.values(), (definition) => {
         const matches = entries.filter((entry) => entry.name === definition.name).map((entry) => entry.attr);
         const value = matches.length === 1 && matches[0].type === 'mdxJsxAttribute' ? literal(matches[0]) : undefined;
         const json = matches.length === 1 ? structuredLiteral(matches[0]) : undefined;
@@ -240,6 +240,10 @@ export function renameAttribute(field: AttributeField, name: string): string {
     return name + (field.raw?.slice(field.name.length) ?? '');
 }
 
+function quoteAttributeString(value: string): string {
+    return `"${value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/\r/g, '&#13;').replace(/\n/g, '&#10;')}"`;
+}
+
 export async function formatRawAttribute(name: string, raw: string): Promise<string> {
     if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
 
@@ -253,11 +257,7 @@ export async function formatRawAttribute(name: string, raw: string): Promise<str
         if (!Number.isFinite(number)) throw new Error('Число вне диапазона JSX');
         expression = `{${Object.is(number, -0) ? '-0' : number}}`;
     } else if (!/^["'{]/.test(value)) {
-        expression = `"${raw
-            .replace(/&/g, '&amp;')
-            .replace(/"/g, '&quot;')
-            .replace(/\r/g, '&#13;')
-            .replace(/\n/g, '&#10;')}"`;
+        expression = quoteAttributeString(raw);
     }
     const replacement = `${name}=${expression}`;
     const [attribute, extra] = await parseOpening(`<Component ${replacement} />`);
@@ -293,7 +293,9 @@ export async function setAttributeField(
     let replacement = '';
 
     if (value !== undefined) {
-        replacement = asFlag && value === true ? name : `${name}={${JSON.stringify(value)}}`;
+        if (asFlag && value === true) replacement = name;
+        else if (typeof value === 'string') replacement = `${name}=${quoteAttributeString(value)}`;
+        else replacement = `${name}={${JSON.stringify(value)}}`;
     }
 
     if (matches.length) {

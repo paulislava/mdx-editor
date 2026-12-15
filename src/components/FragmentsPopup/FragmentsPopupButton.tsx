@@ -13,6 +13,7 @@ type FragmentsPopupButtonProps = {
     fragments?: Fragment[];
     allowCopy?: boolean;
     disabled?: boolean;
+    onOpen?(): void;
     onChooseFragment(fragment: Fragment, linked: boolean): void;
 };
 
@@ -22,6 +23,7 @@ export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({
     fragments,
     allowCopy,
     disabled,
+    onOpen,
     onChooseFragment,
 }) => {
     const [isOpen, setIsOpen] = useState(false);
@@ -44,7 +46,11 @@ export const FragmentsPopupButton: FC<FragmentsPopupButtonProps> = ({
                     disabled={disabled}
                     $compact
                     $open={isOpen}
-                    onClick={open}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                        onOpen?.();
+                        open();
+                    }}
                 >
                     <ActionIcon name="fragments" />
                 </BigActionButton>

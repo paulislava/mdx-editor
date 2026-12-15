@@ -1,4 +1,10 @@
-import styled from 'styled-components';
+import styled, { keyframes } from 'styled-components';
+
+const imageLoading = keyframes`
+    to {
+        transform: rotate(1turn);
+    }
+`;
 
 export const Surface = styled.div`
     --mdx-border: ${({ theme }) => theme.colors?.neutral200 || '#c0c0cf'};
@@ -16,6 +22,12 @@ export const Surface = styled.div`
     border-top-left-radius: 0;
     border-top-right-radius: 0;
     margin-block-end: 1rem;
+
+    @media (prefers-reduced-motion: reduce) {
+        .tiptap [data-mdx-image-loading]::before {
+            animation: none;
+        }
+    }
 
     button:not([role='checkbox'], [role='combobox'], [data-mdx-native-control] button),
     input:not([type='checkbox'], [data-mdx-native-control] input),
@@ -42,6 +54,13 @@ export const Surface = styled.div`
     button:disabled,
     select:disabled {
         opacity: 0.6;
+    }
+
+    && [data-mdx-formatting] button:not([role='combobox'], [data-mdx-add-component]) {
+        box-sizing: border-box;
+        width: 32px;
+        height: 32px;
+        padding: 0;
     }
 
     button[aria-pressed='true'] {
@@ -243,6 +262,18 @@ export const Surface = styled.div`
         border-color: var(--mdx-accent);
     }
 
+    .tiptap .mdx-fragment-card-content {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .tiptap [data-mdx-fragment-action] {
+        flex-shrink: 0;
+        display: inline-flex;
+    }
+
     .tiptap [data-mdx-fragment].ProseMirror-selectednode {
         color: var(--mdx-color);
         background: var(--mdx-active);
@@ -296,6 +327,13 @@ export const Surface = styled.div`
         font: 0.85em monospace;
     }
 
+    .tiptap span[data-mdx-attribute-count] {
+        align-self: center;
+        padding-inline-end: 8px;
+        color: var(--mdx-muted);
+        font: 0.85em monospace;
+    }
+
     .tiptap button[data-mdx-add-child] {
         align-self: center;
         min-width: 24px;
@@ -346,10 +384,6 @@ export const Surface = styled.div`
         background: transparent;
     }
 
-    &[data-mdx-read-only] .tiptap :is(button[data-mdx-component-settings], [data-mdx-component-separator]) {
-        display: none;
-    }
-
     .tiptap :is([data-mdx-component], [data-mdx-component-card]).ProseMirror-selectednode {
         background: var(--mdx-active);
         outline: 1px solid var(--mdx-accent);
@@ -374,6 +408,12 @@ export const Surface = styled.div`
         align-items: stretch;
         padding: 0;
         cursor: pointer;
+    }
+
+    .tiptap [data-mdx-image-header],
+    .tiptap [data-mdx-component-card]:not([data-mdx-component], [data-mdx-image-card]) {
+        box-sizing: border-box;
+        min-height: 34px;
     }
 
     .tiptap[contenteditable='true'] {
@@ -434,13 +474,36 @@ export const Surface = styled.div`
         background: transparent;
     }
 
+    .tiptap :is([data-mdx-image-loading], [data-mdx-image-size]):not([hidden]) {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-block-start: 4px;
+        color: var(--mdx-muted);
+        font-size: 0.8em;
+    }
+
+    .tiptap [data-mdx-image-loading]::before {
+        content: '';
+        width: 1em;
+        height: 1em;
+        border: 1px solid var(--mdx-border);
+        border-block-start-color: var(--mdx-accent);
+        border-radius: 50%;
+        animation: ${imageLoading} 0.8s linear infinite;
+    }
+
+    &[data-mdx-read-only] .tiptap :is([data-mdx-attribute-count], [data-mdx-component-separator]) {
+        display: none;
+    }
+
     .tiptap [data-mdx-component-card-label] {
         display: flex;
         align-items: center;
-        padding-inline: 8px;
+        padding: 4px 8px;
         white-space: nowrap;
         color: var(--mdx-muted);
-        font: 0.85em monospace;
+        font: inherit;
     }
 
     .tiptap [data-mdx-diagnostic='error'] {

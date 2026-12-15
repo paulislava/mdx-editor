@@ -69,7 +69,7 @@ export function useNativeFullscreen(onExit: () => void) {
         document.addEventListener('fullscreenchange', session.onChange);
 
         if (!existing) {
-            root.requestFullscreen()
+            root.requestFullscreen({ navigationUI: 'hide' })
                 .then(() => {
                     if (active !== session) return;
                     session.pending = false;

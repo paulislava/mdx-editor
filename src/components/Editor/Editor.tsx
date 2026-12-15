@@ -24,6 +24,7 @@ import { PreviewPopupButton } from '../PreviewPopup/PreviewPopupButton';
 import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
 import { useNativeFullscreen } from '../../hooks/useNativeFullscreen';
 import { VisualEditor } from '../VisualEditor/VisualEditor';
+import type { FragmentInsertion } from '../VisualEditor/VisualEditor';
 import type { SourceCursor } from '../VisualEditor/cursor';
 
 import { ActionTooltip } from './ActionTooltip';
@@ -41,7 +42,9 @@ const EditorInner: FC<EditorProps> = ({
     name,
     label,
     fragments,
+    renderFragmentAction,
     components,
+    componentsLoading,
     previewUrl,
     toolbarActions,
     autoFixUrl,
@@ -123,7 +126,9 @@ const EditorInner: FC<EditorProps> = ({
         errors: Awaited<ReturnType<typeof getMdxErrors>>;
     }>();
     const [showFixDetails, setShowFixDetails] = useState(false);
-    const [fragmentInsertion, setFragmentInsertion] = useState<{ id: string }>();
+    const [fragmentInsertion, setFragmentInsertion] = useState<FragmentInsertion>();
+    const pendingFragmentPosition = useRef<number>();
+    const visualFragmentPosition = useRef<() => number | undefined>();
     const [attributeCheck, setAttributeCheck] = useState<{
         before: string;
         after: string;
@@ -489,6 +494,17 @@ const EditorInner: FC<EditorProps> = ({
         [adapter, fixError, mdxLanguage, formatHandler, autoFixHandler, renderLinter],
     );
 
+    const onOpenFragments = () => {
+        if (isVisual) {
+            pendingFragmentPosition.current = visualFragmentPosition.current?.();
+
+            return;
+        }
+
+        const code = ref.current?.view;
+        pendingFragmentPosition.current = code?.hasFocus ? code.state.selection.main.head : undefined;
+    };
+
     const onChooseFragment = useCallback(
         async (fragment: Fragment, linked: boolean) => {
             if (isFixing || disabled) {
@@ -496,9 +512,10 @@ const EditorInner: FC<EditorProps> = ({
             }
 
             const reference = linked ? createFragmentReference(fragment.documentId) : undefined;
+            const position = pendingFragmentPosition.current;
 
             if (isVisual) {
-                if (reference) setFragmentInsertion({ id: fragment.documentId });
+                if (reference) setFragmentInsertion({ id: fragment.documentId, position });
 
                 return;
             }
@@ -506,8 +523,8 @@ const EditorInner: FC<EditorProps> = ({
             const view = ref.current?.view;
 
             if (!view) return;
-            const cursor = view.state.selection.main.head;
             const original = view.state.doc;
+            const cursor = Math.min(position ?? original.length, original.length);
             let at = cursor;
             let inserted = fragment.Content;
 
@@ -810,6 +827,7 @@ const EditorInner: FC<EditorProps> = ({
                         </S.BigActionButton>
                     </ActionTooltip>
                     <FragmentsPopupButton
+                        onOpen={onOpenFragments}
                         onChooseFragment={onChooseFragment}
                         fragments={visibleFragments}
                         allowCopy={!isVisual}
@@ -949,6 +967,7 @@ const EditorInner: FC<EditorProps> = ({
                             labelId={visualLabelId}
                             initialCursor={initialVisualCursor.current}
                             cursorReader={visualCursorReader}
+                            fragmentPositionReader={visualFragmentPosition}
                             value={value ?? ''}
                             onChange={(source) => {
                                 setShowFixDetails(false);
@@ -961,7 +980,9 @@ const EditorInner: FC<EditorProps> = ({
                             renderHeadingSelect={renderHeadingSelect}
                             attributeLanguage={mdxLanguage}
                             components={components}
+                            componentsLoading={componentsLoading}
                             fragments={fragments}
+                            renderFragmentAction={renderFragmentAction}
                             fragmentInsertion={fragmentInsertion}
                             onFragmentHandled={fragmentHandled}
                             renderErrors={renderErrors}
@@ -982,6 +1003,7 @@ const EditorInner: FC<EditorProps> = ({
                             {modifier}+B, {modifier}+U — жирный и подчёркивание
                         </div>
                         <div>{modifier}+K — добавить или изменить ссылку</div>
+                        <div>E — вставить выделенный текст как код</div>
                         {hasComponents && <div>{addComponent} — добавить компонент</div>}
                         {(!hasComponents || mac || windows) && <div>{modifier}+I — курсив</div>}
                         <div>

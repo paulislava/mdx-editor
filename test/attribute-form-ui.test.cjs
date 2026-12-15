@@ -31,7 +31,7 @@ test('форма атрибутов меняет enum и checkbox и приме�
         assert.ok(select && checkbox); assert.match(element.textContent, /Вид/); assert.equal(select.value, '"one"'); assert.equal(select.options[2].textContent, 'Контурный'); assert.equal(checkbox.checked, false);
         await React.act(async () => { select.value = '"two"'; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })); checkbox.click(); await new Promise(resolve => setTimeout(resolve, 30)); });
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 30)); });
-        assert.equal(applied, '<Card kind={"two"} active {...props} />');
+        assert.equal(applied, '<Card kind="two" active {...props} />');
     } finally { await React.act(async () => root.unmount()); element.remove(); }
 });
 
@@ -46,6 +46,9 @@ test('атрибуты без метаданных и spread доступны д
         const custom = element.querySelector('[aria-label="Исходный текст: custom"]');
         const spread = element.querySelector('[aria-label="Исходный текст: ...#1"]');
         assert.ok(custom && spread);
+        assert.equal(getComputedStyle(custom.closest('.mdx-attribute-value-editor')).minHeight, '5.4rem');
+        assert.equal(getComputedStyle(custom.closest('.cm-editor')).fontSize, '1.4rem');
+        assert.equal(getComputedStyle(element.querySelector('.mdx-attribute-label')).fontSize, '1.4rem');
         assert.ok(custom.classList.contains('cm-lineWrapping'));
         assert.ok(element.querySelector('[aria-label="Открывающий тег компонента"] .cm-lineWrapping'));
         await change(custom, '{broken(');
@@ -214,6 +217,74 @@ test('добавленный атрибут принимает обычный т
     }
 });
 
+test('после добавления атрибута поиск очищается и фокус переходит на значение', async () => {
+    const draft = await createAttributeDraft('<Card />', '<Card />');
+    const attributeDefinitions = [
+        { name: 'title', type: 'string', description: 'Заголовок' },
+        { name: 'tone', type: 'string', description: 'Тон', possibleValues: ['light', 'dark'] },
+        { name: 'settings', type: 'object', description: 'Настройки' },
+    ];
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, attributeDefinitions, onApply: async () => {}, onClose() {},
+            controls: {
+                select: ({ label }) => React.createElement('button', { type: 'button', role: 'combobox', 'aria-label': label }),
+            },
+        })));
+        const search = container.querySelector('input[aria-label="Добавить атрибут"]');
+        const add = () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Добавить');
+        const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+        for (const [query, selector] of [
+            ['title', 'input[aria-label="Заголовок"]'],
+            ['tone', '[role="combobox"][aria-label="Тон"]'],
+            ['settings', '[contenteditable="true"][aria-label="JSON-значение: Настройки"]'],
+            ['data-custom', '[contenteditable="true"][aria-label="JSX-значение: data-custom"]'],
+        ]) {
+            await React.act(async () => {
+                search.focus();
+                setter.call(search, query);
+                search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            });
+            await React.act(async () => add().click());
+            assert.equal(search.value, '');
+            const valueInput = container.querySelector(selector);
+            assert.ok(valueInput, selector);
+            assert.equal(document.activeElement, valueInput, selector);
+        }
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('общая ошибка атрибутов использует Alert приложения рядом с применением', async () => {
+    const draft = await createAttributeDraft('<Card tone="light" />', '<Card tone="light" />');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+            controls: {
+                add: ({ label, onChange }) => React.createElement('button', {
+                    type: 'button', 'aria-label': label, onClick: () => onChange('tone'),
+                }),
+                alert: (message) => React.createElement('div', { 'data-app-alert': '' }, message),
+            },
+        })));
+        await React.act(async () => container.querySelector('[aria-label="Добавить атрибут"]').click());
+        const alert = container.querySelector('[data-app-alert]');
+        assert.equal(alert?.textContent, 'Атрибут tone уже есть');
+        assert.equal(alert?.parentElement.querySelector('[aria-label="Применить атрибуты"]') !== null, true);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('подсказки попапа используют компонент приложения для выхода за границы области прокрутки', async () => {
     const source = '<Card enabled />';
     const draft = await createAttributeDraft(source, source);
@@ -265,7 +336,7 @@ test('флажок любого именованного атрибута пер
         assert.equal(checkbox().checked, false);
         assert.equal(checkbox().closest('[data-mdx-flag]')?.getAttribute('data-mdx-flag'), 'unset');
         await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
-        assert.equal(applied, '<Card title={"Новый"} />');
+        assert.equal(applied, '<Card title="Новый" />');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

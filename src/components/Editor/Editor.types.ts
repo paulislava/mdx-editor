@@ -130,6 +130,7 @@ export type AttributeInputProps = Pick<
     'id' | 'label' | 'value' | 'disabled' | 'errorId' | 'onChange'
 > & {
     type: 'text' | 'number' | 'url';
+    multiline?: boolean;
 };
 
 export type AttributeTooltipProps = { text: string; children: ReactElement };
@@ -150,6 +151,8 @@ export type MdxErrorsDialogProps = {
 };
 
 export type AttributeControls = {
+    closeButton?(onClose: () => void): ReactNode;
+    alert?(message: string, onClose: () => void): ReactNode;
     fieldError?(message: string): ReactNode;
     componentPicker?(props: Pick<AttributeSelectProps, 'options' | 'onChange'>): ReactNode;
     linkActions?(props: LinkActionsProps): ReactNode;
@@ -169,7 +172,9 @@ export interface EditorProps extends EditorFieldProps {
     required?: Maybe<boolean>;
     disabled?: Maybe<boolean>;
     fragments?: Fragment[];
+    renderFragmentAction?(fragment: { documentId: string; title: string }): ReactNode;
     components?: Maybe<MdxComponents>;
+    componentsLoading?: boolean;
     previewUrl?: string;
     toolbarActions?: ReactNode;
     autoFixUrl?: string;

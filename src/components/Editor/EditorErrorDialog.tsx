@@ -38,7 +38,7 @@ const Surface = styled.dialog<{ $wide?: boolean }>`
         white-space: pre-wrap;
     }
 
-    > button {
+    > [data-mdx-dialog-close] {
         display: block;
         min-height: 36px;
         margin-inline-start: auto;
@@ -88,7 +88,7 @@ export function EditorDialog({ title, message, children, compact, onClose }: Pro
             <h2 id={labelId}>{title}</h2>
             {message && <p id={descriptionId}>{message}</p>}
             {children || (
-                <button type="button" onClick={onClose}>
+                <button type="button" data-mdx-dialog-close="" onClick={onClose}>
                     Закрыть
                 </button>
             )}
@@ -97,6 +97,9 @@ export function EditorDialog({ title, message, children, compact, onClose }: Pro
     );
 }
 
-export function EditorErrorDialog(props: Omit<Props, 'children'>) {
-    return <EditorDialog {...props} />;
+export function EditorErrorDialog({
+    closeButton,
+    ...props
+}: Omit<Props, 'children'> & { closeButton?: React.ReactNode }) {
+    return <EditorDialog {...props}>{closeButton}</EditorDialog>;
 }

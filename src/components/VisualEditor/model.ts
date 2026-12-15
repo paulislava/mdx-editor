@@ -3,6 +3,7 @@
 import { getSchema, type JSONContent } from '@tiptap/core';
 import { Fragment as ProseMirrorFragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Transform } from '@tiptap/pm/transform';
+import type { Transaction } from '@tiptap/pm/state';
 
 import { componentAttributes, componentDescription } from '../../utils/componentManifest';
 import { CHILDREN_PROP } from '../../constants';
@@ -12,7 +13,12 @@ import type { Fragment, MdxComponents } from '../Editor/Editor.types';
 import { visualExtensions } from './extensions';
 import { serializeVisualDocument } from './serialize';
 import { openingTagEnd } from './attributeSource';
-import { mdxCommentBody, updateComponentCommentLabels } from './componentLabels';
+import {
+    findComponentLabelComment,
+    mdxCommentBody,
+    supportsInlineCard,
+    updateComponentCommentLabels,
+} from './componentLabels';
 
 const loadVisualParser = () => import('@paulislava/mdx-editor-frontend/visual-parser');
 export type VisualMdxNode = ReturnType<Awaited<ReturnType<typeof loadVisualParser>>['parseVisualMdx']>;
@@ -35,7 +41,14 @@ export type VisualSession = {
     insertCode(source: string, inline: boolean, apply: (content: ProseMirrorFragment) => void): void;
     attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
     acceptComponentRemoval(sourceId: number, doc: JSONContent): void;
-    acceptAttributeEdit(sourceId: number, opening: string, doc: JSONContent, expectedSource: string): void;
+    acceptAttributeEdit(
+        sourceId: number,
+        opening: string,
+        doc: JSONContent,
+        expectedSource: string,
+        finalize?: () => string,
+    ): string;
+    setComponentName(transaction: Transaction, offset: number, title: string): string;
 };
 
 export type SourceRange = { start: number; end: number };
@@ -53,7 +66,7 @@ export type VisualSource = {
 
 type Mark = NonNullable<JSONContent['marks']>[number];
 
-type ImagePreview = { src: string; alt: string };
+type ImagePreview = { src: string; alt: string; size?: string; width?: string; height?: string };
 
 function staticImagePreview(node: VisualMdxNode): ImagePreview | undefined {
     if (node.name !== 'img') return undefined;
@@ -71,17 +84,34 @@ function staticImagePreview(node: VisualMdxNode): ImagePreview | undefined {
         | undefined;
 
     if (attributes?.some((attribute) => attribute.type !== 'mdxJsxAttribute')) return undefined;
-    const read = (name: string) => {
+    const read = (name: string, numeric = false) => {
         const value = attributes?.filter((attribute) => attribute.name === name).at(-1)?.value;
 
         if (typeof value === 'string') return value;
         const expression = value?.data?.estree?.body?.[0]?.expression;
 
-        return expression?.type === 'Literal' && typeof expression.value === 'string' ? expression.value : undefined;
+        return expression?.type === 'Literal' &&
+            (typeof expression.value === 'string' || (numeric && typeof expression.value === 'number'))
+            ? String(expression.value)
+            : undefined;
     };
     const src = read('src');
+    const width = read('width', true);
+    const height = read('height', true);
+    const dimension = (value?: string) => (value && /^(?:\d+(?:\.\d+)?)(?:px|%)?$/.test(value) ? value : undefined);
+    const safeWidth = dimension(width);
+    const safeHeight = dimension(height);
+    const size = safeWidth && safeHeight ? `${safeWidth} × ${safeHeight}` : safeWidth || safeHeight;
 
-    return src ? { src, alt: read('alt') ?? '' } : undefined;
+    return src
+        ? {
+              src,
+              alt: read('alt') ?? '',
+              ...(size && { size }),
+              ...(safeWidth && { width: safeWidth }),
+              ...(safeHeight && { height: safeHeight }),
+          }
+        : undefined;
 }
 
 function position(node: Pick<VisualMdxNode, 'position'>): SourceRange | undefined {
@@ -166,6 +196,7 @@ const inlineMarks: Record<string, string> = {
 };
 
 const jsxMarks: Record<string, string> = { u: 'underline', strong: 'bold', em: 'italic', del: 'strike' };
+const blockJsxContainers = new Set(['article', 'aside', 'div', 'figure', 'footer', 'header', 'main', 'nav', 'section']);
 const schema = getSchema(visualExtensions);
 
 function containsLink(node: VisualMdxNode): boolean {
@@ -273,7 +304,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         return remember(ast, { type: isInline ? 'mdxInline' : 'mdxBlock', attrs: { raw: raw(ast), label } });
     }
 
-    function component(ast: VisualMdxNode, isInline: boolean): JSONContent {
+    function component(ast: VisualMdxNode, isInline: boolean, compact = false): JSONContent {
         const { start, end } = range(ast);
         const lastAttr = ast.attributes?.[ast.attributes.length - 1];
         const openingEnd = openingTagEnd(
@@ -285,7 +316,10 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         if (openingEnd <= start || openingEnd > end) return unsupported(ast.type);
         const opening = source.slice(start, openingEnd);
 
-        const displayLabel = componentDescription(components?.[ast.name ?? '']);
+        const definition = components?.[ast.name ?? ''];
+        const displayLabel = componentDescription(definition);
+        const canHaveChildren = componentAttributes(definition).some((attribute) => attribute.name === CHILDREN_PROP);
+        const leafComponent = Boolean(definition) && !canHaveChildren;
         const attributeCount = ast.attributes?.length ?? 0;
 
         if (opening.endsWith('/>')) {
@@ -296,9 +330,8 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     label: ast.name ?? '…',
                     displayLabel,
                     componentCard: true,
-                    canHaveChildren: componentAttributes(components?.[ast.name ?? '']).some(
-                        (attribute) => attribute.name === CHILDREN_PROP,
-                    ),
+                    canHaveChildren,
+                    leafComponent,
                     attributeCount,
                     imagePreview: staticImagePreview(ast),
                 },
@@ -308,9 +341,19 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
 
         if (closingStart < openingEnd) return unsupported(ast.type);
 
-        const componentCard =
-            !ast.children?.length &&
-            !componentAttributes(components?.[ast.name ?? '']).some((attribute) => attribute.name === CHILDREN_PROP);
+        const componentCard = !ast.children?.length && !canHaveChildren;
+        let content: JSONContent[];
+
+        if (isInline) content = phrasing(ast.children);
+        else if (compact) {
+            const body = {
+                type: 'paragraph',
+                position: { start: { offset: openingEnd }, end: { offset: closingStart } },
+                children: ast.children,
+            };
+
+            content = [remember(body, { type: 'paragraph', content: phrasing(body.children) })];
+        } else content = blockChildren(ast.children, !ast.children?.length, true);
 
         return remember(ast, {
             type: isInline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -320,9 +363,10 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 closing: source.slice(closingStart, end),
                 displayLabel,
                 componentCard,
+                leafComponent,
                 attributeCount,
             },
-            content: isInline ? phrasing(ast.children) : blockChildren(ast.children, !ast.children?.length, true),
+            content,
         });
     }
 
@@ -400,9 +444,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     if (text) return marked({ type: 'text', text });
                 }
 
-                return marked(
-                    opaque(ast, true, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : 'Выражение MDX'),
-                );
+                return marked(opaque(ast, true, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : raw(ast)));
             }
             case 'mdxLegacyHtmlComment':
                 return marked(opaque(ast, true, 'Комментарий HTML'));
@@ -456,7 +498,19 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 );
                 index = best.end;
             } else if (!bareBreak(first)) {
-                content.push(renderBlock(first));
+                const child = renderBlock(first);
+
+                if (
+                    first.type === 'mdxFlowExpression' &&
+                    child.type === 'mdxBlock' &&
+                    mdxCommentBody(child.attrs.raw)
+                ) {
+                    const next = children[index + 1];
+                    const gap = next ? source.slice(range(first).end, range(next).start) : '';
+
+                    child.attrs.commentSeparated = !next || (gap.match(/\r\n|\r|\n/g)?.length ?? 0) > 1;
+                }
+                content.push(child);
             } else {
                 const breaks: JSONContent[] = [{ type: 'hardBreak' }];
                 let last = first;
@@ -493,8 +547,20 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         const rememberBlock = (type: string, attrs?: JSONContent['attrs'], content?: JSONContent[]) =>
             remember(ast, { type, attrs, content });
         switch (ast.type) {
-            case 'paragraph':
+            case 'paragraph': {
+                const [only] = ast.children ?? [];
+
+                if (
+                    ast.children?.length === 1 &&
+                    only.type === 'mdxJsxTextElement' &&
+                    only.children?.length &&
+                    blockJsxContainers.has(only.name)
+                ) {
+                    return component(only, false, true);
+                }
+
                 return rememberBlock('paragraph', undefined, phrasing(ast.children));
+            }
             case 'heading':
                 return rememberBlock('heading', { level: ast.depth }, phrasing(ast.children));
             case 'blockquote':
@@ -539,6 +605,14 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     ),
                 );
             case 'mdxJsxFlowElement': {
+                if (supportsInlineCard(ast.name, raw(ast))) {
+                    return block({
+                        type: 'paragraph',
+                        position: ast.position,
+                        children: [{ ...ast, type: 'mdxJsxTextElement' }],
+                    });
+                }
+
                 const link = staticLinkMark(ast);
                 const label = ast.children?.[0];
                 const text = ast.children?.length === 1 && label?.type === 'mdxFlowExpression' && staticLinkText(label);
@@ -559,7 +633,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     });
                 }
 
-                return opaque(ast, false, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : 'Выражение MDX');
+                return opaque(ast, false, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : raw(ast));
             }
             case 'mdxLegacyHtmlComment':
                 return opaque(ast, false, 'Комментарий HTML');
@@ -632,9 +706,11 @@ function protectedStructure(
     delete attrs.attributeCount;
     delete attrs.displayLabel;
     delete attrs.commentLabel;
+    delete attrs.commentSeparated;
     delete attrs.componentCard;
     delete attrs.imagePreview;
     delete attrs.canHaveChildren;
+    delete attrs.leafComponent;
 
     return [[node.type, attrs, descendants]];
 }
@@ -656,11 +732,14 @@ function checkFormatting(node: JSONContent, inJsxLink = false, inHeading = false
 
 function semanticDocument(node: JSONContent, normalizeStandaloneJsx = false): JSONContent {
     const attrs = { ...node.attrs };
+    delete attrs.mdxCleared;
     delete attrs.sourceId;
     delete attrs.spread;
     delete attrs.attributeCount;
     delete attrs.displayLabel;
     delete attrs.commentLabel;
+    delete attrs.commentSeparated;
+    delete attrs.leafComponent;
     delete attrs.componentCard;
     delete attrs.imagePreview;
     const marks = node.marks
@@ -828,6 +907,18 @@ export async function createVisualSession(
 
         return approvedOpenings.get(id)?.has(next) ? { ...attrs, [field]: previous[field] } : attrs;
     };
+    const withApprovedSource = (id: number, raw: string, apply: () => string) => {
+        const approved = approvedOpenings.get(id) ?? new Set<string>();
+        const alreadyApproved = approved.has(raw);
+        approved.add(raw);
+        approvedOpenings.set(id, approved);
+        try {
+            return apply();
+        } catch (error) {
+            if (!alreadyApproved) approved.delete(raw);
+            throw error;
+        }
+    };
     const session: VisualSession = {
         content: original.toJSON(),
         projectDiagnosticSource: reproject,
@@ -915,7 +1006,8 @@ export async function createVisualSession(
         createComponent(name, withChildren, inline = false) {
             if (!/^[A-Z][\w:-]*(?:\.[A-Za-z_$][\w$]*)*$/.test(name)) throw new Error('Некорректное имя компонента');
             const sourceId = -newComponents.size - 1;
-            const displayLabel = componentDescription(components?.[name]);
+            const definition = components?.[name];
+            const displayLabel = componentDescription(definition);
             const component: JSONContent = withChildren
                 ? {
                       type: inline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -930,6 +1022,7 @@ export async function createVisualSession(
                           displayLabel,
                           sourceId,
                           componentCard: true,
+                          leafComponent: Boolean(definition),
                           attributeCount: 0,
                       },
                   };
@@ -1015,20 +1108,67 @@ export async function createVisualSession(
                 throw error;
             }
         },
-        acceptAttributeEdit(sourceId, opening, doc, expectedSource) {
+        acceptAttributeEdit(sourceId, opening, doc, expectedSource, finalize) {
             if (!newComponents.has(sourceId) && !session.attributeAnchor(sourceId)) {
                 throw new Error('Компонент больше недоступен.');
             }
-            const approved = approvedOpenings.get(sourceId) ?? new Set<string>();
-            const alreadyApproved = approved.has(opening);
-            approved.add(opening);
-            approvedOpenings.set(sourceId, approved);
-            try {
+
+            return withApprovedSource(sourceId, opening, () => {
                 if (session.serialize(doc) !== expectedSource) {
                     throw new Error('Не удалось сохранить границы открывающего тега.');
                 }
+
+                return finalize ? finalize() : expectedSource;
+            });
+        },
+        setComponentName(transaction, offset, title) {
+            const label = title.trim().replace(/\s+/gu, ' ');
+
+            if (label.includes('*/')) throw new Error('Название компонента не может содержать */.');
+            const $position = transaction.doc.resolve(offset);
+            const component = $position.nodeAfter;
+            const comment = findComponentLabelComment($position);
+            const serialize = () => session.serialize(transaction.doc.toJSON());
+
+            if (!component || label === (comment?.label ?? '')) return serialize();
+
+            if (!label && comment) {
+                transaction.delete(comment.start, comment.end);
+
+                return serialize();
+            }
+            const raw = `{/* ${label} */}`;
+
+            if (comment) {
+                const id = transaction.doc.nodeAt(comment.start)?.attrs.sourceId;
+
+                if (typeof id !== 'number') throw new Error('Не удалось определить связанный комментарий.');
+                transaction.setNodeAttribute(comment.start, 'raw', raw);
+
+                return withApprovedSource(id, raw, serialize);
+            }
+            const sourceId = -newComponents.size - 1;
+            const trackedParagraph = context.blocks.get($position.parent.attrs.sourceId);
+            const trackedCard = context.blocks.get(component.attrs.sourceId);
+            const labelBeforeParagraph =
+                $position.parent.type.name === 'paragraph' &&
+                component.type.name === 'mdxInline' &&
+                component.attrs.componentCard &&
+                supportsInlineCard(component.attrs.label, component.attrs.raw) &&
+                trackedParagraph &&
+                trackedCard &&
+                trackedParagraph.start === trackedCard.start &&
+                trackedParagraph.end === trackedCard.end;
+            const inline = component.isInline && !labelBeforeParagraph;
+            const type = transaction.doc.type.schema.nodes[inline ? 'mdxInline' : 'mdxBlock'];
+            const note = type.create({ sourceId, raw, label: 'Комментарий MDX' });
+            newComponents.set(sourceId, note.toJSON());
+            try {
+                transaction.insert(labelBeforeParagraph ? $position.before() : offset, note);
+
+                return serialize();
             } catch (error) {
-                if (!alreadyApproved) approved.delete(opening);
+                newComponents.delete(sourceId);
                 throw error;
             }
         },
@@ -1039,6 +1179,8 @@ export async function createVisualSession(
             if (edited.eq(original)) return source;
             const json: JSONContent = edited.toJSON();
             checkFormatting(json);
+            const cleared = edited.attrs.mdxCleared === true;
+            const baseline = cleared ? { type: 'doc' } : content;
 
             const seenNew = new Set<number>();
             const isNew = (node: JSONContent) => {
@@ -1066,7 +1208,7 @@ export async function createVisualSession(
             collectIds(json);
             const protectedOriginal = JSON.stringify(
                 protectedStructure(
-                    content,
+                    baseline,
                     undefined,
                     undefined,
                     (node) => removableOriginalIds.has(node.attrs?.sourceId) && !presentIds.has(node.attrs.sourceId),
@@ -1105,8 +1247,9 @@ export async function createVisualSession(
             const expected = JSON.stringify(semanticDocument(json));
             let expectedWithStandaloneJsx: string | undefined;
             let expectedWithExpandedFragments: string | undefined;
+            const documentContext = cleared ? { ...context, source: '' } : context;
             for (const mode of ['preserve', 'markdown', 'jsx'] as const) {
-                const result = serializeVisualDocument(context, content, json, mode);
+                const result = serializeVisualDocument(documentContext, baseline, json, mode);
                 try {
                     const candidate = reproject(result);
 

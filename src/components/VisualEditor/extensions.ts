@@ -2,15 +2,20 @@ import { Extension, Mark, Node, type Extensions } from '@tiptap/core';
 import { Code } from '@tiptap/extension-code';
 import { StarterKit } from '@tiptap/starter-kit';
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
-import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model';
+import { DOMSerializer, type DOMOutputSpec, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type NodeViewConstructor } from '@tiptap/pm/view';
 
-import { updateComponentCommentLabels } from './componentLabels';
+import { updateComponentCommentLabels, visitComponentCommentLabels } from './componentLabels';
 
 const source = Extension.create({
     name: 'mdxSourceRanges',
     addGlobalAttributes() {
         return [
+            {
+                // A document attribute follows the clear operation through Undo and Redo.
+                types: ['doc'],
+                attributes: { mdxCleared: { default: false, rendered: false } },
+            },
             {
                 types: [
                     'paragraph',
@@ -58,6 +63,15 @@ const sourceSpan = Mark.create({
     renderHTML: () => ['span', 0],
 });
 
+function hiddenLabelComments(doc: ProseMirrorNode) {
+    const decorations: Decoration[] = [];
+    visitComponentCommentLabels(doc, (_node, _position, comment) => {
+        if (comment) decorations.push(Decoration.node(comment.start, comment.end, { hidden: '' }));
+    });
+
+    return DecorationSet.create(doc, decorations);
+}
+
 const componentCommentLabels = Extension.create({
     name: 'mdxComponentCommentLabels',
     addGlobalAttributes() {
@@ -66,22 +80,43 @@ const componentCommentLabels = Extension.create({
                 types: ['mdxComponent', 'mdxInlineComponent', 'mdxBlock', 'mdxInline'],
                 attributes: { commentLabel: { default: null, rendered: false } },
             },
+            {
+                types: ['mdxBlock'],
+                attributes: { commentSeparated: { default: false, rendered: false } },
+            },
         ];
     },
     addProseMirrorPlugins() {
-        return [
-            new Plugin({
-                appendTransaction(transactions, _previous, state) {
-                    if (!transactions.some((transaction) => transaction.docChanged)) return null;
-                    const transaction = state.tr;
-                    updateComponentCommentLabels(transaction);
+        const labels = new Plugin<DecorationSet>({
+            state: {
+                init: (_config, state) => hiddenLabelComments(state.doc),
+                apply: (transaction, decorations) =>
+                    transaction.docChanged ? hiddenLabelComments(transaction.doc) : decorations,
+            },
+            props: {
+                decorations(state) {
+                    const decorations = labels.getState(state);
 
-                    return transaction.docChanged
-                        ? transaction.setMeta('addToHistory', false).setMeta('skipTrailingNode', true)
-                        : null;
+                    if (!decorations || !(state.selection instanceof NodeSelection)) return decorations;
+                    const { from, to } = state.selection;
+                    // Reveal a labelled comment while it is selected through the editor controls.
+                    const selected = decorations.find(from, to).filter((span) => span.from === from && span.to === to);
+
+                    return selected.length ? decorations.remove(selected) : decorations;
                 },
-            }),
-        ];
+            },
+            appendTransaction(transactions, _previous, state) {
+                if (!transactions.some((transaction) => transaction.docChanged)) return null;
+                const transaction = state.tr;
+                updateComponentCommentLabels(transaction);
+
+                return transaction.docChanged
+                    ? transaction.setMeta('addToHistory', false).setMeta('skipTrailingNode', true)
+                    : null;
+            },
+        });
+
+        return [labels];
     },
 });
 
@@ -112,6 +147,10 @@ const componentSeparator: DOMOutputSpec = [
     { 'data-mdx-component-separator': '', 'aria-hidden': 'true' },
     ' · ',
 ];
+
+function plainAttributeCount(count: number): DOMOutputSpec {
+    return ['span', { 'data-mdx-attribute-count': '', contenteditable: 'false' }, String(count)];
+}
 
 function componentSettings(name: string, count: number): DOMOutputSpec {
     const label = `Настройки компонента ${name}`;
@@ -148,6 +187,7 @@ function component(inline: boolean) {
             opening: { default: '', rendered: false },
             closing: { default: '', rendered: false },
             componentCard: { default: false, rendered: false },
+            leafComponent: { default: false, rendered: false },
             attributeCount: { default: 0, rendered: false },
         }),
         addProseMirrorPlugins() {
@@ -160,6 +200,7 @@ function component(inline: boolean) {
                     document,
                     componentSettings(componentCaption(node.attrs.name || '…', node.attrs), node.attrs.attributeCount),
                 ).dom;
+                const count = DOMSerializer.renderSpec(document, plainAttributeCount(node.attrs.attributeCount)).dom;
                 const separator = DOMSerializer.renderSpec(document, componentSeparator).dom;
                 const text = document.createTextNode('');
                 const caret = document.createTextNode('');
@@ -173,7 +214,7 @@ function component(inline: boolean) {
                 contentDOM.dataset.mdxComponentContent = '';
                 header.dataset.mdxComponentHeader = '';
                 header.contentEditable = 'false';
-                header.append(button, settings);
+                header.append(button);
                 dom.append(header, contentDOM);
                 let currentNode = node;
                 let expanded = true;
@@ -189,11 +230,13 @@ function component(inline: boolean) {
                         contentDOM.removeAttribute('aria-level');
                     }
                     const card = currentNode.attrs.componentCard;
+                    const leaf = card && currentNode.attrs.leafComponent;
                     const label = componentCaption(name, currentNode.attrs);
                     const action = expanded ? 'Свернуть' : 'Развернуть';
 
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
+                    dom.toggleAttribute('data-mdx-leaf-card', leaf);
                     dom.toggleAttribute('data-mdx-collapsed', !card && !expanded);
 
                     if (inline) {
@@ -208,16 +251,19 @@ function component(inline: boolean) {
                     const attributeCount = currentNode.attrs.attributeCount as number;
                     text.data = label;
                     settings.textContent = String(attributeCount);
+                    count.textContent = String(attributeCount);
                     settings.setAttribute('aria-label', `Настройки компонента ${label}`);
                     settings.setAttribute('title', `Настройки компонента ${label}`);
                     caret.data = card ? '' : ` ${expanded ? '▾' : '▸'}`;
+                    const attributeControl = leaf ? count : settings;
 
                     if (card) {
-                        if (!separator.parentNode) header.insertBefore(separator, settings);
+                        if (!separator.parentNode) header.append(separator);
                         button.removeAttribute('aria-expanded');
                         button.removeAttribute('aria-description');
-                        button.setAttribute('aria-label', `Выбрать компонент ${label}`);
-                        button.title = `Выбрать компонент ${label}`;
+                        const actionLabel = leaf ? 'Настройки компонента' : 'Выбрать компонент';
+                        button.setAttribute('aria-label', `${actionLabel} ${label}`);
+                        button.title = `${actionLabel} ${label}`;
                     } else {
                         separator.parentNode?.removeChild(separator);
                         button.setAttribute('aria-expanded', String(expanded));
@@ -228,6 +274,13 @@ function component(inline: boolean) {
                             attributeCount ? `${componentTitle(label, attributeCount)}. ${hint}` : hint,
                         );
                         button.title = hint;
+                    }
+
+                    if (attributeControl.parentNode !== header) {
+                        (leaf ? settings : count).remove();
+                        header.append(attributeControl);
+                    } else if (card && separator.nextSibling !== attributeControl) {
+                        header.insertBefore(separator, attributeControl);
                     }
                     contentDOM.hidden = card || !expanded;
                 };
@@ -294,9 +347,12 @@ function component(inline: boolean) {
                             ((mutation.target === contentDOM &&
                                 ['hidden', 'role', 'aria-level'].includes(mutation.attributeName ?? '')) ||
                                 (mutation.target === dom &&
-                                    ['data-mdx-collapsed', 'data-mdx-multiline', 'data-mdx-component-card'].includes(
-                                        mutation.attributeName ?? '',
-                                    )))),
+                                    [
+                                        'data-mdx-collapsed',
+                                        'data-mdx-multiline',
+                                        'data-mdx-component-card',
+                                        'data-mdx-leaf-card',
+                                    ].includes(mutation.attributeName ?? '')))),
                 };
             };
 
@@ -342,6 +398,7 @@ function opaque(inline: boolean) {
             displayLabel: { default: null, rendered: false },
             componentCard: { default: false, rendered: false },
             canHaveChildren: { default: false, rendered: false },
+            leafComponent: { default: false, rendered: false },
             attributeCount: { default: 0, rendered: false },
             imagePreview: { default: null, rendered: false },
         }),
@@ -351,8 +408,22 @@ function opaque(inline: boolean) {
             if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
 
             const label = componentCaption(node.attrs.label, node.attrs);
-            const card = { 'data-mdx-opaque': '', contenteditable: 'false', 'data-mdx-component-card': '' };
+            const { leafComponent, attributeCount } = node.attrs;
             const src = node.attrs.imagePreview && imageSource(node.attrs.imagePreview.src);
+            const card = {
+                'data-mdx-opaque': '',
+                contenteditable: 'false',
+                'data-mdx-component-card': '',
+                ...(leafComponent && {
+                    'data-mdx-leaf-card': '',
+                    role: src ? 'group' : 'button',
+                    tabindex: '0',
+                    'aria-label': `Настройки компонента ${label}`,
+                }),
+            };
+            const attributeControl = leafComponent
+                ? plainAttributeCount(attributeCount)
+                : componentSettings(label, attributeCount);
 
             if (src) {
                 return [
@@ -362,12 +433,29 @@ function opaque(inline: boolean) {
                         'span',
                         { 'data-mdx-image-header': '' },
                         ['button', { type: 'button', 'data-mdx-image-toggle': '', 'aria-expanded': 'false' }, label],
-                        componentSettings(label, node.attrs.attributeCount),
+                        ...(leafComponent ? [componentSeparator, attributeControl] : [attributeControl]),
                     ],
                     [
                         'img',
-                        { 'data-mdx-image-src': src, hidden: '', alt: node.attrs.imagePreview.alt, draggable: 'false' },
+                        {
+                            'data-mdx-image-src': src,
+                            hidden: '',
+                            alt: node.attrs.imagePreview.alt,
+                            draggable: 'false',
+                            style: ['width', 'height']
+                                .map((key) => {
+                                    const value = node.attrs.imagePreview[key];
+
+                                    return value
+                                        ? `${key}: ${/^\d+(?:\.\d+)?$/.test(value) ? `${value}px` : value}`
+                                        : '';
+                                })
+                                .filter(Boolean)
+                                .join('; '),
+                        },
                     ],
+                    ['span', { hidden: '', role: 'status', 'data-mdx-image-loading': '' }, 'Загрузка изображения…'],
+                    ['span', { hidden: '', 'data-mdx-image-size': node.attrs.imagePreview.size ?? '' }],
                 ];
             }
 
@@ -376,7 +464,7 @@ function opaque(inline: boolean) {
                 card,
                 [inline ? 'span' : 'div', { 'data-mdx-component-card-label': '' }, label],
                 componentSeparator,
-                componentSettings(label, node.attrs.attributeCount),
+                attributeControl,
                 ...(node.attrs.canHaveChildren
                     ? [
                           [
