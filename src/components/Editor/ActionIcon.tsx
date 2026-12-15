@@ -27,6 +27,7 @@ const paths = {
     redo: 'm15 5 5 5-5 5m5-5H10a5 5 0 0 0 0 10h3',
     check: 'm5 12 4 4 10-10',
     close: 'm6 6 12 12M6 18 18 6',
+    drag: 'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01',
     remove: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
     unlink: 'm9 15-4 4a3.5 3.5 0 0 1-5-5l5-5m10 0 4-4a3.5 3.5 0 0 1 5 5l-5 5M5 5l14 14',
     preview:

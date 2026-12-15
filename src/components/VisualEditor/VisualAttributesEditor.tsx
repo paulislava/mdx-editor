@@ -3,8 +3,9 @@ import type { Extension } from '@codemirror/state';
 import { EditorView, keymap, tooltips } from '@codemirror/view';
 import { startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
-import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
+import { javascriptLanguage } from '@codemirror/lang-javascript';
 import styled, { css } from 'styled-components';
 
 import type {
@@ -37,12 +38,14 @@ import {
     applyRawAttributeFields,
     formatAttributeJson,
     formatRawAttribute,
+    encodeJavascriptAttributeValue,
+    javascriptAttributeValue,
     insertRawAttributes,
     isAttributeName,
-    rawAttributeValue,
     quoteAttributeString,
     readAttributeFields,
     renameAttribute,
+    reorderAttributeFields,
     setAttributeField,
     type AttributeDefinition,
     type AttributeField,
@@ -51,6 +54,27 @@ import { AttributeSurface, LinkControls } from './VisualEditor.styled';
 
 const AttributeForm = styled(LinkControls)`
     position: relative;
+
+    && button.mdx-attribute-remove {
+        color: ${({ theme }) => theme.colors?.danger700 || '#b72b1a'};
+        border-color: ${({ theme }) => theme.colors?.danger200 || '#f5c0b8'};
+    }
+
+    && button.mdx-attribute-handle {
+        cursor: grab;
+    }
+
+    && button.mdx-attribute-handle:active {
+        cursor: grabbing;
+    }
+
+    .mdx-attribute-row[data-drop='before'] {
+        box-shadow: 0 -2px ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
+
+    .mdx-attribute-row[data-drop='after'] {
+        box-shadow: 0 2px ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
+    }
 `;
 
 const TooltipLayer = styled.div`
@@ -238,6 +262,12 @@ function AddAttribute({ id, label, options, disabled, onChange }: AddAttributePr
 }
 
 const valueHighlighting = syntaxHighlighting(defaultHighlightStyle, { fallback: true });
+const javascriptExtensions = [
+    javascriptLanguage.configure({ top: 'SingleExpression' }),
+    indentOnInput(),
+    foldGutter(),
+    keymap.of(foldKeymap),
+];
 const jsonExtensions = [json(), linter(jsonParseLinter(), { delay: 200 })];
 
 function AttributeValueEditor({
@@ -248,6 +278,7 @@ function AttributeValueEditor({
     language,
     placeholder,
     jsonMode,
+    javascriptMode,
     errorId,
     onCreateEditor,
     tooltipExtension,
@@ -259,6 +290,7 @@ function AttributeValueEditor({
     language?: Extension;
     placeholder?: string;
     jsonMode?: boolean;
+    javascriptMode?: boolean;
     errorId?: string;
     onCreateEditor?(editor: EditorView): void;
     tooltipExtension?: Extension;
@@ -272,9 +304,11 @@ function AttributeValueEditor({
             EditorView.lineWrapping,
             valueHighlighting,
             ...(tooltipExtension ? [tooltipExtension] : []),
-            ...(jsonMode ? jsonExtensions : language ? [language] : []),
+            ...(jsonMode ? jsonExtensions : []),
+            ...(javascriptMode ? javascriptExtensions : []),
+            ...(language ? [language] : []),
         ],
-        [label, jsonMode, language, errorId, tooltipExtension],
+        [label, jsonMode, javascriptMode, language, errorId, tooltipExtension],
     );
 
     return (
@@ -398,12 +432,27 @@ function ConfirmValidation({ errors, sourceMode, onCancel, onContinue }: Attribu
     );
 }
 
+type DeletedAttribute = {
+    name: string;
+    index: number;
+    chosen: boolean;
+    rawMode: boolean;
+    raw?: string;
+    json?: string;
+    label?: string;
+    input?: string;
+};
+
 type AttributeCandidate = {
     source: string;
     opening: string;
     componentName?: string;
     sourceMode: boolean;
 };
+
+function isFunctionAttribute(field: AttributeDefinition): boolean {
+    return [field.type, ...(field.possibleTypes ?? [])].includes('function') || /^on[A-Z]/.test(field.name);
+}
 
 function isBooleanAttribute(field: AttributeDefinition) {
     const types = [field.type, ...(field.possibleTypes ?? [])].filter(Boolean);
@@ -457,6 +506,11 @@ export function VisualAttributesEditor({
     const validationRequest = useRef<AbortController>();
     const [fields, setFields] = useState<AttributeField[]>([]);
     const [chosenFields, setChosenFields] = useState<string[]>([]);
+    const [fieldOrder, setFieldOrder] = useState<string[]>();
+    const [deletedFields, setDeletedFields] = useState<DeletedAttribute[]>([]);
+    const [dropTarget, setDropTarget] = useState<{ name: string; before: boolean }>();
+    const draggedField = useRef<string>();
+    const formRef = useRef<HTMLDivElement>(null);
     const [removed, setRemoved] = useState<string[]>([]);
     const [renames, setRenames] = useState(() => new Map<string, string>());
     const [editingName, setEditingName] = useState<string>();
@@ -542,7 +596,7 @@ export function VisualAttributesEditor({
     const [applying, setApplying] = useState(false);
     const draftId = useId();
     const visibleNames = [...fields.filter(({ required }) => required).map(({ name }) => name), ...chosenFields];
-    const displayed = [
+    const naturalFields = [
         ...fields.filter((field) => (field.present || field.required) && !chosenFields.includes(field.name)),
         ...chosenFields.map(
             (name): AttributeField =>
@@ -560,6 +614,12 @@ export function VisualAttributesEditor({
                 ? { ...field, value: undefined, present: false, complex: false, json: undefined, raw: undefined }
                 : field,
         );
+    const displayed = fieldOrder
+        ? [
+              ...fieldOrder.flatMap((name) => naturalFields.filter((field) => field.name === name)),
+              ...naturalFields.filter((field) => !fieldOrder.includes(field.name)),
+          ]
+        : naturalFields;
     const missingRequired = new Set(
         displayed
             .filter((field) => {
@@ -578,6 +638,7 @@ export function VisualAttributesEditor({
     const nameChanged = initialComponentName !== undefined && componentName.trim() !== initialComponentName;
     const hasChanges =
         nameChanged ||
+        Boolean(fieldOrder) ||
         value !== draft.opening ||
         removed.length > 0 ||
         chosenFields.some((name) => !fields.some((field) => field.name === name && field.present)) ||
@@ -590,7 +651,11 @@ export function VisualAttributesEditor({
 
             return (
                 (name !== undefined && name.trim() !== field.name) ||
-                (raw !== undefined && raw !== rawAttributeValue(field)) ||
+                (raw !== undefined &&
+                    raw !==
+                        (isCssAttribute(draft.name, field.name)
+                            ? readCssAttribute(field).text
+                            : javascriptAttributeValue(field))) ||
                 (jsonValue !== undefined && jsonValue !== JSON.stringify(field.json, null, 2))
             );
         });
@@ -689,7 +754,7 @@ export function VisualAttributesEditor({
                         }
 
                         if (jsonValue || raw !== undefined) {
-                            const edit = jsonValue ?? raw ?? '';
+                            const edit = jsonValue ?? (await encodeJavascriptAttributeValue(raw ?? ''));
                             const replacement = isAttributeName(name)
                                 ? await formatRawAttribute(newName, edit, forPreview)
                                 : edit;
@@ -723,27 +788,61 @@ export function VisualAttributesEditor({
 
                 return currentFields.some((field) => field.name === name && field.present)
                     ? []
-                    : [{ name: nameOf(name), originalName: name, raw }];
+                    : [
+                          {
+                              name: nameOf(name),
+                              originalName: name,
+                              raw,
+                              javascript: Object.prototype.hasOwnProperty.call(rawEdits, name),
+                          },
+                      ];
             });
 
             const preparedAdditions = await Promise.all(
                 additions.map(async (entry) => {
-                    if (!isCssAttribute(draft.name, entry.originalName)) return entry;
-                    const raw = await cssValueOf(undefined, entry.raw);
+                    if (isCssAttribute(draft.name, entry.originalName)) {
+                        const raw = await cssValueOf(undefined, entry.raw);
 
-                    return raw ? { ...entry, raw } : undefined;
+                        return raw ? { ...entry, raw } : undefined;
+                    }
+
+                    if (entry.javascript) {
+                        const raw = await encodeJavascriptAttributeValue(entry.raw);
+
+                        return raw ? { ...entry, raw } : undefined;
+                    }
+                    const definition = currentFields.find(({ name }) => name === entry.originalName);
+
+                    return isFunctionAttribute(definition ?? { name: entry.originalName }) ? undefined : entry;
                 }),
             );
 
-            return insertRawAttributes(
+            const complete = await insertRawAttributes(
                 edited,
                 preparedAdditions.filter((entry) => entry !== undefined),
                 forPreview,
             );
+
+            if (!fieldOrder) return complete;
+            const spreadNames = new Map(
+                currentFields
+                    .filter(({ name }) => name.startsWith('...#') && !removed.includes(name))
+                    .map(({ name }, index) => [name, `...#${index + 1}`]),
+            );
+            const order = fieldOrder
+                .filter((name) => !removed.includes(name))
+                .map((name) => spreadNames.get(name) ?? nameOf(name));
+
+            return reorderAttributeFields(complete, order).catch((failure) => {
+                if (!forPreview) throw failure;
+
+                return complete;
+            });
         },
-        [attributeDefinitions, chosenFields, draft.name, jsonEdits, rawEdits, removed, renames],
+        [attributeDefinitions, chosenFields, draft.name, fieldOrder, jsonEdits, rawEdits, removed, renames],
     );
     const hasPendingEdits =
+        Boolean(fieldOrder) ||
         chosenFields.length > 0 ||
         removed.length > 0 ||
         renames.size > 0 ||
@@ -890,6 +989,21 @@ export function VisualAttributesEditor({
     };
 
     const remove = (field: AttributeField) => {
+        const { name } = field;
+        setDeletedFields((edits) => [
+            ...edits,
+            {
+                name,
+                index: displayed.findIndex((item) => item.name === name),
+                chosen: chosenFields.includes(name),
+                rawMode: rawMode.includes(name),
+                raw: rawEdits[name],
+                json: jsonEdits[name],
+                label: renames.get(name),
+                input: scalarInputs[name],
+            },
+        ]);
+        formRef.current?.focus();
         clearScalarInput(field.name);
         setChosenFields((current) => current.filter((name) => name !== field.name));
         setRawMode((current) => current.filter((name) => name !== field.name));
@@ -916,6 +1030,41 @@ export function VisualAttributesEditor({
         setError(undefined);
     };
 
+    const undoRemoval = () => {
+        const deleted = deletedFields[deletedFields.length - 1];
+
+        if (!deleted) return;
+        const { name } = deleted;
+        setDeletedFields((edits) => edits.slice(0, -1));
+        setRemoved((names) => names.filter((item) => item !== name));
+
+        if (deleted.chosen) setChosenFields((names) => (names.includes(name) ? names : [...names, name]));
+
+        if (deleted.rawMode) setRawMode((names) => [...names, name]);
+        const { raw, json: jsonSource, label, input } = deleted;
+
+        if (raw !== undefined) setRawEdits((edits) => ({ ...edits, [name]: raw }));
+
+        if (jsonSource !== undefined) setJsonEdits((edits) => ({ ...edits, [name]: jsonSource }));
+
+        if (label !== undefined) setRenames((edits) => new Map(edits).set(name, label));
+
+        if (input !== undefined) setScalarInputs((edits) => ({ ...edits, [name]: input }));
+        const order = displayed.map((item) => item.name).filter((item) => item !== name);
+        order.splice(deleted.index, 0, name);
+        setFieldOrder(order);
+    };
+
+    const moveField = (name: string, target: string, before: boolean) => {
+        if (name === target) return;
+        const order = displayed.map((item) => item.name).filter((item) => item !== name);
+        const index = order.indexOf(target);
+
+        if (index < 0) return;
+        order.splice(index + (before ? 0 : 1), 0, name);
+        setFieldOrder(order);
+    };
+
     const toggleRaw = async (field: AttributeField) => {
         if (convertingRaw || pendingScalars) return;
         const { name } = field;
@@ -924,7 +1073,7 @@ export function VisualAttributesEditor({
         if (!rawMode.includes(name)) {
             if (Object.prototype.hasOwnProperty.call(jsonEdits, name)) {
                 try {
-                    const raw = formatAttributeJson(jsonEdits[name], jsonKind(field) ?? 'either');
+                    const raw = formatAttributeJson(jsonEdits[name], jsonKind(field) ?? 'either').slice(1, -1);
                     setRawEdits((edits) => ({ ...edits, [name]: raw }));
                     setJsonEdits((edits) => {
                         const next = { ...edits };
@@ -949,11 +1098,12 @@ export function VisualAttributesEditor({
 
             try {
                 const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);
+                const raw = await encodeJavascriptAttributeValue(rawEdits[name]);
                 const updated = field.present
                     ? applyRawAttributeFields(opening, currentFields, {
-                          [name]: await formatRawAttribute(name, rawEdits[name]),
+                          [name]: await formatRawAttribute(name, raw),
                       })
-                    : await insertRawAttributes(opening, [{ name, raw: rawEdits[name] }]);
+                    : await insertRawAttributes(opening, [{ name, raw }]);
                 const [diagnostic] = draft.diagnostics(updated);
 
                 if (diagnostic) throw new Error(diagnostic.message);
@@ -993,7 +1143,31 @@ export function VisualAttributesEditor({
         },
     };
     const body = (
-        <AttributeForm role="group" aria-label={title}>
+        <AttributeForm
+            ref={formRef}
+            tabIndex={-1}
+            onKeyDown={(event) => {
+                if (
+                    (event.ctrlKey || event.metaKey) &&
+                    !event.altKey &&
+                    !event.shiftKey &&
+                    event.key.toLowerCase() === 'z' &&
+                    deletedFields.length &&
+                    !applying &&
+                    !convertingRaw &&
+                    !(
+                        event.target instanceof HTMLElement &&
+                        event.target.closest('input, textarea, [contenteditable="true"]')
+                    )
+                ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    undoRemoval();
+                }
+            }}
+            role="group"
+            aria-label={title}
+        >
             <TooltipLayer ref={setTooltipHost} />
             <Draft $scroll={!inDialog || !controls?.dialog}>
                 {initialComponentName !== undefined && (
@@ -1041,7 +1215,8 @@ export function VisualAttributesEditor({
                         const disabled = applying || convertingRaw || field.complex;
                         const kind = jsonKind(field);
                         const cssValue = isCssAttribute(draft.name, field.name) ? readCssAttribute(field) : undefined;
-                        const booleanOnly = !cssValue && isBooleanAttribute(field) && !field.complex;
+                        const functionOnly = isFunctionAttribute(field);
+                        const booleanOnly = !cssValue && !functionOnly && isBooleanAttribute(field) && !field.complex;
                         let control: React.ReactNode;
 
                         if (!cssValue && !booleanOnly && kind && !field.complex) {
@@ -1133,12 +1308,40 @@ export function VisualAttributesEditor({
                             );
                         }
 
-                        const showRaw = rawMode.includes(field.name) || field.complex || (!booleanOnly && !control);
+                        const showRaw =
+                            functionOnly || rawMode.includes(field.name) || field.complex || (!booleanOnly && !control);
                         const rawLabel = field.present ? `Исходный текст: ${label}` : `JSX-значение: ${label}`;
                         const toggleLabel = showRaw ? `Показать поле: ${label}` : `Редактировать JSX: ${label}`;
 
                         return (
-                            <div key={field.name} className="mdx-attribute-row">
+                            <div
+                                key={field.name}
+                                className="mdx-attribute-row"
+                                data-drop={
+                                    dropTarget?.name === field.name
+                                        ? dropTarget.before
+                                            ? 'before'
+                                            : 'after'
+                                        : undefined
+                                }
+                                onDragOver={(event) => {
+                                    if (!draggedField.current || draggedField.current === field.name) return;
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = 'move';
+                                    const { top, height } = event.currentTarget.getBoundingClientRect();
+                                    setDropTarget({ name: field.name, before: event.clientY < top + height / 2 });
+                                }}
+                                onDrop={(event) => {
+                                    const name = draggedField.current;
+
+                                    if (!name) return;
+                                    event.preventDefault();
+                                    const { top, height } = event.currentTarget.getBoundingClientRect();
+                                    moveField(name, field.name, event.clientY < top + height / 2);
+                                    draggedField.current = undefined;
+                                    setDropTarget(undefined);
+                                }}
+                            >
                                 <div className="mdx-attribute-label">
                                     {isAttributeName(field.name) && !field.required ? (
                                         <input
@@ -1201,12 +1404,12 @@ export function VisualAttributesEditor({
                                             value={
                                                 Object.prototype.hasOwnProperty.call(rawEdits, field.name)
                                                     ? rawEdits[field.name]
-                                                    : rawAttributeValue(field)
+                                                    : javascriptAttributeValue(field)
                                             }
-                                            placeholder="Текст, число, {выражение} или пусто"
+                                            placeholder="Выражение JavaScript"
                                             disabled={applying || convertingRaw}
                                             errorId={errorId}
-                                            language={language}
+                                            javascriptMode
                                             tooltipExtension={tooltipExtension}
                                             onCreateEditor={(view) => focusAddedValue(field.name, view.contentDOM)}
                                             onChange={(next) => {
@@ -1230,7 +1433,7 @@ export function VisualAttributesEditor({
                                         );
                                     }}
                                 >
-                                    {!cssValue && isAttributeName(field.name) && (
+                                    {!cssValue && !functionOnly && isAttributeName(field.name) && (
                                         <Tooltip text={flag === true ? 'Установить false' : 'Установить true'}>
                                             <span data-mdx-flag={flag === undefined ? 'unset' : String(flag)}>
                                                 {controls?.checkbox ? (
@@ -1250,7 +1453,7 @@ export function VisualAttributesEditor({
                                             </span>
                                         </Tooltip>
                                     )}
-                                    {!cssValue && (control || booleanOnly) && !field.complex && (
+                                    {!cssValue && !functionOnly && (control || booleanOnly) && !field.complex && (
                                         <Tooltip text={toggleLabel}>
                                             <button
                                                 type="button"
@@ -1266,11 +1469,42 @@ export function VisualAttributesEditor({
                                     <Tooltip text={`Удалить: ${label}`}>
                                         <button
                                             type="button"
+                                            className="mdx-attribute-remove"
                                             aria-label={`Удалить: ${label}`}
                                             disabled={applying || convertingRaw}
                                             onClick={() => remove(field)}
                                         >
                                             <ActionIcon name="remove" />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip text={`Переместить: ${label}`}>
+                                        <button
+                                            type="button"
+                                            className="mdx-attribute-handle"
+                                            aria-label={`Переместить: ${label}`}
+                                            aria-keyshortcuts="ArrowUp ArrowDown"
+                                            disabled={applying || convertingRaw || displayed.length < 2}
+                                            draggable
+                                            onDragStart={(event) => {
+                                                draggedField.current = field.name;
+                                                event.dataTransfer.effectAllowed = 'move';
+                                                event.dataTransfer.setData('text/plain', field.name);
+                                            }}
+                                            onDragEnd={() => {
+                                                draggedField.current = undefined;
+                                                setDropTarget(undefined);
+                                            }}
+                                            onKeyDown={(event) => {
+                                                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                                                event.preventDefault();
+                                                const before = event.key === 'ArrowUp';
+                                                const index = displayed.findIndex((item) => item.name === field.name);
+                                                const next = displayed[index + (before ? -1 : 1)];
+
+                                                if (next) moveField(field.name, next.name, before);
+                                            }}
+                                        >
+                                            <ActionIcon name="drag" />
                                         </button>
                                     </Tooltip>
                                 </div>
@@ -1302,6 +1536,8 @@ export function VisualAttributesEditor({
                         setOpeningValue(next);
                         setOpeningPreview(undefined);
                         setChosenFields([]);
+                        setFieldOrder(undefined);
+                        setDeletedFields([]);
                         setRemoved([]);
                         setRenames(new Map());
                         setScalarInputs({});

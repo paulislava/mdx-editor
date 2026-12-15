@@ -225,6 +225,15 @@ export function applyRawAttributeFields(
     return result;
 }
 
+export async function reorderAttributeFields(opening: string, order: readonly string[]): Promise<string> {
+    // Each visible slot is replaced in place so hidden attributes and whitespace stay in the tag.
+    const fields = (await readAttributeFields(opening, [])).filter(({ name }) => order.includes(name));
+    const orderedFields = order.flatMap((name) => fields.filter((field) => field.name === name));
+    const replacements = Object.fromEntries(fields.map(({ name }, index) => [name, orderedFields[index].raw ?? '']));
+
+    return applyRawAttributeFields(opening, fields, replacements);
+}
+
 export function isAttributeName(name: string): boolean {
     return /^[A-Za-z_$][\w$:.-]*$/.test(name);
 }
@@ -244,14 +253,46 @@ export function rawAttributeValue(field: AttributeField): string {
     return isAttributeName(field.name) ? field.raw.slice(field.name.length).replace(/^\s*=\s*/, '') : field.raw;
 }
 
-export function renameAttribute(field: AttributeField, name: string): string {
-    if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
+export function javascriptAttributeValue(field: AttributeField): string {
+    const source = rawAttributeValue(field).trim();
 
-    return name + (field.raw?.slice(field.name.length) ?? '');
+    if (source.startsWith('{') && source.endsWith('}')) return source.slice(1, -1);
+
+    if (typeof field.value === 'string') return field.value;
+
+    if (field.value === true && !source) return 'true';
+
+    return source;
 }
 
 export function quoteAttributeString(value: string): string {
     return `"${value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/\r/g, '&#13;').replace(/\n/g, '&#10;')}"`;
+}
+
+export async function encodeJavascriptAttributeValue(input: string): Promise<string> {
+    const source = input.trim();
+
+    if (!source) return '';
+    const expression = `{${source}}`;
+
+    if (/^["']/.test(source)) {
+        try {
+            const [attribute] = await parseOpening(`<Component value=${expression} />`);
+            const value = literal(attribute);
+
+            if (typeof value === 'string') return quoteAttributeString(value);
+        } catch {
+            // An unfinished string can still appear in the live opening tag.
+        }
+    }
+
+    return expression;
+}
+
+export function renameAttribute(field: AttributeField, name: string): string {
+    if (!isAttributeName(name)) throw new Error('Недопустимое имя атрибута');
+
+    return name + (field.raw?.slice(field.name.length) ?? '');
 }
 
 export async function formatRawAttribute(name: string, raw: string, forPreview = false): Promise<string> {

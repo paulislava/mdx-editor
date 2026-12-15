@@ -13,6 +13,7 @@
     },
     "dependencies": {
         "@codemirror/lang-css": "6.3.0",
+        "@codemirror/lang-javascript": "6.2.2",
         "@codemirror/lang-json": "6.0.2",
         "@paulislava/mdx-editor-frontend": "3.0.0",
         "@tiptap/core": "3.35.2",

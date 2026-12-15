@@ -18,6 +18,7 @@ require.extensions['.css'] = () => {};
 for (const ext of ['.ts', '.tsx']) {
     require.extensions[ext] = (module, filename) => {
         module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+            fileName: filename,
             compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.Node16, jsx: ts.JsxEmit.React, esModuleInterop: true },
         }).outputText, filename);
     };
