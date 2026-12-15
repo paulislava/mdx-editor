@@ -13,6 +13,7 @@ export type MdxAttribute = {
     description?: string;
     possibleTypes?: string[];
     possibleValues?: (string | number | boolean)[];
+    required?: boolean;
     valueDescriptions?: { value: string | number | boolean; description: string }[];
 };
 
@@ -101,6 +102,7 @@ export type AttributeSelectProps = {
     value: string;
     options: { value: string; label: string }[];
     disabled?: boolean;
+    errorId?: string;
     onChange(value: string): void;
 };
 
@@ -123,13 +125,16 @@ export type AttributeDialogProps = {
 
 export type AddAttributeProps = Omit<AttributeSelectProps, 'value'>;
 
-export type AttributeInputProps = Pick<AttributeSelectProps, 'id' | 'label' | 'value' | 'disabled' | 'onChange'> & {
+export type AttributeInputProps = Pick<
+    AttributeSelectProps,
+    'id' | 'label' | 'value' | 'disabled' | 'errorId' | 'onChange'
+> & {
     type: 'text' | 'number' | 'url';
 };
 
 export type AttributeTooltipProps = { text: string; children: ReactElement };
 
-export type AttributeApplyProps = { disabled: boolean; onClick(): void };
+export type AttributeApplyProps = { disabled: boolean; hasFieldErrors?: boolean; onClick(): void };
 
 export type AttributeDiscardProps = { onCancel(): void; onDiscard(): void };
 
@@ -145,6 +150,8 @@ export type MdxErrorsDialogProps = {
 };
 
 export type AttributeControls = {
+    fieldError?(message: string): ReactNode;
+    componentPicker?(props: Pick<AttributeSelectProps, 'options' | 'onChange'>): ReactNode;
     linkActions?(props: LinkActionsProps): ReactNode;
     confirmDiscard?(props: AttributeDiscardProps): ReactNode;
     apply?(props: AttributeApplyProps): ReactNode;

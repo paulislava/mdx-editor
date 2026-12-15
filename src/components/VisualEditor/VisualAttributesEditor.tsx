@@ -59,6 +59,11 @@ const Draft = styled.div`
         grid-column: 1 / -1;
     }
 
+    .mdx-attribute-error {
+        grid-column: 1;
+        color: ${({ theme }) => theme.colors?.danger600 || '#d02b20'};
+    }
+
     && .mdx-attribute-name {
         width: min(100%, 280px);
         min-height: 24px;
@@ -116,13 +121,15 @@ const Draft = styled.div`
     }
 `;
 
-function AttributeSelect({ id, label, value, options, disabled, onChange }: AttributeSelectProps) {
+function AttributeSelect({ id, label, value, options, disabled, errorId, onChange }: AttributeSelectProps) {
     return (
         <select
             id={id}
             aria-label={label}
             value={value}
             disabled={disabled}
+            aria-invalid={errorId ? true : undefined}
+            aria-describedby={errorId}
             onChange={(event) => onChange(event.currentTarget.value)}
         >
             {options.map((option) => (
@@ -179,6 +186,7 @@ function AttributeValueEditor({
     language,
     placeholder,
     jsonMode,
+    errorId,
 }: {
     label: string;
     value: string;
@@ -187,15 +195,19 @@ function AttributeValueEditor({
     language?: Extension;
     placeholder?: string;
     jsonMode?: boolean;
+    errorId?: string;
 }) {
     const extensions = useMemo(
         () => [
-            EditorView.contentAttributes.of({ 'aria-label': label }),
+            EditorView.contentAttributes.of({
+                'aria-label': label,
+                ...(errorId && { 'aria-invalid': 'true', 'aria-describedby': errorId }),
+            }),
             EditorView.lineWrapping,
             valueHighlighting,
             ...(jsonMode ? jsonExtensions : language ? [language] : []),
         ],
-        [label, jsonMode, language],
+        [label, jsonMode, language, errorId],
     );
 
     return (
@@ -223,17 +235,25 @@ function jsonKind(field: AttributeField): 'array' | 'object' | 'either' | undefi
     return undefined;
 }
 
-const ApplyButton = styled.button`
+const ApplyButton = styled.button<{ $hasFieldErrors?: boolean }>`
     &&:enabled {
         color: #fff;
-        background: var(--mdx-accent);
-        border-color: var(--mdx-accent);
+        background: ${({ $hasFieldErrors, theme }) =>
+            $hasFieldErrors ? theme.colors?.danger600 || '#d02b20' : 'var(--mdx-accent)'};
+        border-color: transparent;
     }
 `;
 
-function AttributeApply({ disabled, onClick }: AttributeApplyProps) {
+function AttributeApply({ disabled, hasFieldErrors, onClick }: AttributeApplyProps) {
     return (
-        <ApplyButton type="button" aria-label="Применить атрибуты" disabled={disabled} onClick={onClick}>
+        <ApplyButton
+            type="button"
+            aria-label="Применить атрибуты"
+            disabled={disabled}
+            data-mdx-field-errors={hasFieldErrors || undefined}
+            $hasFieldErrors={hasFieldErrors}
+            onClick={onClick}
+        >
             Применить
         </ApplyButton>
     );
@@ -283,8 +303,10 @@ export function VisualAttributesEditor({
     onClose,
     attributeDefinitions,
     componentLabel,
+    creating,
 }: {
     inDialog?: boolean;
+    creating?: boolean;
     draft: AttributeDraft;
     controls?: AttributeControls;
     componentLabel?: string;
@@ -343,6 +365,7 @@ export function VisualAttributesEditor({
                 if (valueRef.current !== current) return;
                 valueRef.current = updated;
                 setValue(updated);
+                setRemoved((names) => names.filter((fieldName) => fieldName !== name));
 
                 if (asFlag) setRawMode((currentFields) => currentFields.filter((field) => field !== name));
                 setError(undefined);
@@ -359,14 +382,33 @@ export function VisualAttributesEditor({
     const Tooltip = controls?.tooltip ?? ActionTooltip;
     const [applying, setApplying] = useState(false);
     const draftId = useId();
+    const visibleNames = [...fields.filter(({ required }) => required).map(({ name }) => name), ...chosenFields];
     const displayed = [
-        ...fields.filter((field) => field.present || chosenFields.includes(field.name)),
-        ...chosenFields
+        ...fields.filter((field) => field.present || visibleNames.includes(field.name)),
+        ...visibleNames
             .filter((name) => !fields.some((field) => field.name === name))
             .map((name): AttributeField => ({ name, value: undefined, present: false, complex: true })),
-    ].filter((field) => !removed.includes(field.name));
+    ]
+        .filter((field) => field.required || !removed.includes(field.name))
+        .map((field) =>
+            removed.includes(field.name)
+                ? { ...field, value: undefined, present: false, complex: false, json: undefined, raw: undefined }
+                : field,
+        );
+    const missingRequired = new Set(
+        displayed
+            .filter((field) => {
+                if (!field.required) return false;
+                const draftValue = rawEdits[field.name] ?? jsonEdits[field.name];
+
+                if (draftValue !== undefined) return !draftValue.trim() || /^(["'])\s*\1$/.test(draftValue.trim());
+
+                return !field.present || (typeof field.value === 'string' && !field.value.trim());
+            })
+            .map(({ name }) => name),
+    );
     const available = fields.filter(
-        (field) => (!field.present || removed.includes(field.name)) && !chosenFields.includes(field.name),
+        (field) => (!field.present || removed.includes(field.name)) && !visibleNames.includes(field.name),
     );
     const hasChanges =
         value !== draft.opening ||
@@ -456,7 +498,14 @@ export function VisualAttributesEditor({
             const edits = Object.fromEntries(replacements.filter((entry) => entry !== undefined));
             current = applyRawAttributeFields(current, currentFields, edits);
 
-            const additions = chosenFields.flatMap((name) => {
+            const additions = visibleNames.flatMap((name) => {
+                if (
+                    !chosenFields.includes(name) &&
+                    !jsonValues.has(name) &&
+                    !Object.prototype.hasOwnProperty.call(rawEdits, name)
+                ) {
+                    return [];
+                }
                 const raw = Object.prototype.hasOwnProperty.call(rawEdits, name)
                     ? rawEdits[name]
                     : jsonValues.get(name) ?? '';
@@ -597,6 +646,7 @@ export function VisualAttributesEditor({
             <Draft>
                 <div aria-label="Поля атрибутов">
                     {displayed.map((field) => {
+                        const errorId = missingRequired.has(field.name) ? `${draftId}-error-${field.name}` : undefined;
                         const label = field.description?.trim() || field.name;
                         const inferred = field.value === undefined ? undefined : typeof field.value;
                         const types = [field.type ?? inferred, ...(field.possibleTypes ?? [])];
@@ -632,8 +682,12 @@ export function VisualAttributesEditor({
                                             : JSON.stringify(field.json ?? (kind === 'array' ? [] : {}), null, 2)
                                     }
                                     disabled={applying}
+                                    errorId={errorId}
                                     jsonMode
-                                    onChange={(next) => setJsonEdits((edits) => ({ ...edits, [field.name]: next }))}
+                                    onChange={(next) => {
+                                        setRemoved((names) => names.filter((name) => name !== field.name));
+                                        setJsonEdits((edits) => ({ ...edits, [field.name]: next }));
+                                    }}
                                 />
                             );
                         } else if (options.length) {
@@ -657,6 +711,7 @@ export function VisualAttributesEditor({
                                     label={label}
                                     value={selected}
                                     disabled={disabled}
+                                    errorId={errorId}
                                     options={[{ value: '', label: 'Не выбрано' }, ...choices]}
                                     onChange={(next) => setField(field.name, next ? JSON.parse(next) : undefined)}
                                 />
@@ -674,6 +729,7 @@ export function VisualAttributesEditor({
                                 label,
                                 value: flag !== undefined || field.value === undefined ? '' : String(field.value),
                                 disabled,
+                                errorId,
                                 onChange: (text: string) => {
                                     if (numeric && text !== '' && !Number.isFinite(Number(text))) return;
 
@@ -690,6 +746,8 @@ export function VisualAttributesEditor({
                                     type={input.type}
                                     value={input.value}
                                     disabled={input.disabled}
+                                    aria-invalid={errorId ? true : undefined}
+                                    aria-describedby={errorId}
                                     onChange={(event) => input.onChange(event.currentTarget.value)}
                                 />
                             );
@@ -702,7 +760,7 @@ export function VisualAttributesEditor({
                         return (
                             <div key={field.name} className="mdx-attribute-row">
                                 <div className="mdx-attribute-label">
-                                    {isAttributeName(field.name) ? (
+                                    {isAttributeName(field.name) && !field.required ? (
                                         <input
                                             className="mdx-attribute-name"
                                             aria-label={`Имя атрибута: ${field.name}`}
@@ -734,8 +792,10 @@ export function VisualAttributesEditor({
                                             }
                                             placeholder="Текст, число, {выражение} или пусто"
                                             disabled={applying}
+                                            errorId={errorId}
                                             language={language}
                                             onChange={(next) => {
+                                                setRemoved((names) => names.filter((name) => name !== field.name));
                                                 setRawEdits((edits) => ({ ...edits, [field.name]: next }));
                                             }}
                                         />
@@ -788,6 +848,11 @@ export function VisualAttributesEditor({
                                         </button>
                                     </Tooltip>
                                 </div>
+                                {errorId && (
+                                    <div id={errorId} className="mdx-attribute-error" role="alert">
+                                        {controls?.fieldError?.('Обязательный атрибут') ?? 'Обязательный атрибут'}
+                                    </div>
+                                )}
                             </div>
                         );
                     })}
@@ -815,7 +880,11 @@ export function VisualAttributesEditor({
                     basicSetup={{ lineNumbers: false, foldGutter: false, highlightActiveLine: false }}
                 />
             </Draft>
-            <Apply disabled={!hasChanges || applying} onClick={apply} />
+            <Apply
+                disabled={(!creating && !hasChanges && !missingRequired.size) || applying}
+                hasFieldErrors={Boolean(missingRequired.size)}
+                onClick={apply}
+            />
             {(!inDialog || !controls?.dialog) && (
                 <Tooltip text="Закрыть атрибуты">
                     <button type="button" aria-label="Закрыть атрибуты" disabled={applying} onClick={requestClose}>

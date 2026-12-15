@@ -503,3 +503,23 @@ test('смена числа атрибутов вложенного компон
     session.acceptAttributeEdit(outer.attrs.sourceId, updated, doc, expected);
     assert.equal(session.serialize(doc), expected);
 });
+
+test('caret projection maps matching link attributes, code fence info and escaped text to content offsets', async () => {
+    const { projectSourceCursor, projectVisualCursor } = require('../src/components/VisualEditor/cursor.ts');
+    for (const [source, text, visualOffset, sourceOffset] of [
+        ['<a href="/guide">guide</a>', 'guide', 3, '<a href="/guide">gui'.length],
+        ['~~~js\njs\n~~~', 'js', 1, '~~~js\nj'.length],
+        ['A &amp; B', 'A & B', 3, 'A &amp;'.length],
+        ['A \\* B', 'A * B', 3, 'A \\*'.length],
+    ]) {
+        const session = await open(source);
+        const { doc } = session.projectDiagnosticSource(source);
+        let position;
+        doc.descendants((node, pos) => {
+            if (node.isText && node.text === text) position = pos + visualOffset;
+        });
+        assert.equal(typeof position, 'number', source);
+        assert.deepEqual(projectSourceCursor(session, doc, source, position), { source, position: sourceOffset });
+        assert.equal(projectVisualCursor(session, doc, { source, position: sourceOffset }), position, source);
+    }
+});

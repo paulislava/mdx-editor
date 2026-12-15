@@ -17,7 +17,13 @@ export type VisualMdxNode = ReturnType<Awaited<ReturnType<typeof loadVisualParse
 export type VisualSession = {
     content: JSONContent;
     serialize(doc: JSONContent): string;
-    projectDiagnosticSource(source: string): { doc: ProseMirrorNode; blocks: ReadonlyMap<number, SourceRange> };
+    decodeTextReference(reference: string): string;
+    projectDiagnosticSource(source: string): {
+        source: string;
+        doc: ProseMirrorNode;
+        blocks: ReadonlyMap<number, SourceRange>;
+        spans: ReadonlyMap<number, SourceSpan>;
+    };
     createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
     createFragment(documentId: string): JSONContent;
     attributeCount(opening: string): number;
@@ -749,10 +755,16 @@ export async function createVisualSession(
         return body;
     };
     const expandedSemantics = (doc: JSONContent) => JSON.stringify(semanticDocument(expandFragments(doc)[0]));
-    let inspected: { source: string; doc: ProseMirrorNode; blocks: Map<number, SourceBlock> } = {
+    let inspected: {
+        source: string;
+        doc: ProseMirrorNode;
+        blocks: Map<number, SourceBlock>;
+        spans: Map<number, SourceSpan>;
+    } = {
         source,
         doc: original,
         blocks: context.blocks,
+        spans: context.spans,
     };
     const reproject = (current: string) => {
         if (inspected.source === current) return inspected;
@@ -765,7 +777,7 @@ export async function createVisualSession(
         const doc = schema.nodeFromJSON(projection(location, parse(current)));
         doc.check();
 
-        return { source: current, doc, blocks: location.blocks };
+        return { source: current, doc, blocks: location.blocks, spans: location.spans };
     };
     const canonicalAttributes = (node: JSONContent) => {
         const id = node.attrs?.sourceId;
@@ -781,6 +793,11 @@ export async function createVisualSession(
     const session: VisualSession = {
         content: original.toJSON(),
         projectDiagnosticSource: reproject,
+        decodeTextReference(reference) {
+            const text = parse(reference).children?.[0]?.children?.[0];
+
+            return text?.type === 'text' ? text.value ?? reference : reference;
+        },
         insertCode(snippet, inline, apply) {
             // The prefix gives MDX the same phrasing context as text before an inline selection.
             const prefix = inline ? 'x ' : '';

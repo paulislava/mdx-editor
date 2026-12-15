@@ -3,6 +3,8 @@ import styled from 'styled-components';
 
 import { ActionIcon } from '../Editor/ActionIcon';
 import { ActionTooltip } from '../Editor/ActionTooltip';
+import { EditorDialog } from '../Editor/EditorErrorDialog';
+import type { AttributeControls } from '../Editor/Editor.types';
 
 import { LinkControls } from './VisualEditor.styled';
 
@@ -23,7 +25,7 @@ const Options = styled.div`
     }
 `;
 
-export function ComponentPicker({
+function ComponentOptions({
     names,
     labels,
     onSelect,
@@ -105,5 +107,28 @@ export function ComponentPicker({
                 <span role="status">Компоненты не найдены</span>
             )}
         </LinkControls>
+    );
+}
+
+type PickerProps = React.ComponentProps<typeof ComponentOptions> & { controls?: AttributeControls };
+
+export function ComponentPicker({ controls, ...props }: PickerProps) {
+    const title = 'Вставить компонент';
+    const content = controls?.componentPicker?.({
+        options: props.names.map((name) => ({ value: name, label: props.labels[name] ?? name })),
+        onChange: props.onSelect,
+    }) ?? <ComponentOptions {...props} />;
+
+    return (
+        controls?.dialog?.({
+            title,
+            closeLabel: 'Закрыть вставку компонента',
+            children: content,
+            onClose: props.onClose,
+        }) ?? (
+            <EditorDialog title={title} onClose={props.onClose} compact>
+                {content}
+            </EditorDialog>
+        )
     );
 }

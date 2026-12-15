@@ -131,6 +131,43 @@ test('visual switch edits formatted content and keeps the resulting MDX in sourc
     }
 });
 
+test('switching editor modes keeps the caret through autoformat and after visual edits', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const value = '##  Заголовок\n\n<Card>\n\nТекст **первый** и второй\n\n</Card>\n';
+    let source = value;
+    function Field() {
+        const [current, setCurrent] = React.useState(value);
+        return React.createElement(Editor, {
+            name: 'MDX', value: current, visualModeEnabled: true,
+            onChange: ({ target }) => { source = target.value; setCurrent(source); },
+        });
+    }
+    try {
+        await act(async () => root.render(React.createElement(Field)));
+        const mode = container.querySelector('button[aria-label="Визуальный режим"]');
+        const { EditorView } = require('@codemirror/view');
+        const code = EditorView.findFromDOM(container.querySelector('.cm-content'));
+        await act(async () => code.dispatch({ selection: { anchor: value.indexOf('первый') + 3 } }));
+        await act(async () => mode.click());
+        const editor = (await waitForContent(container)).editor;
+        const at = editor.state.selection.from;
+        assert.equal(editor.state.doc.textBetween(at - 3, at + 3), 'первый');
+        assert.ok(source.startsWith('## Заголовок'));
+        await act(async () => editor.commands.insertContent('!'));
+        await act(async () => mode.click());
+        assert.equal(code.state.selection.main.head, source.indexOf('пер!вый') + 4);
+        await act(async () => mode.click());
+        const reopened = (await waitForContent(container)).editor;
+        const cursor = reopened.state.selection.from;
+        assert.equal(reopened.state.doc.textBetween(cursor - 4, cursor + 3), 'пер!вый');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('invalid MDX stays in the source editor with an explanation', async () => {
     const original = '<Panel>\n\nНезакрытый компонент\n';
     const container = document.createElement('div');
@@ -1209,17 +1246,125 @@ test('visual component completion uses the manifest and inserts one undoable com
         const button = container.querySelector('button[aria-label="Вставить компонент"]');
         assert.ok(button);
         await act(async () => button.click());
-        const input = container.querySelector('input[role="combobox"]');
+        const picker = await waitForDialog();
+        assert.equal(picker.querySelector('h2').textContent, 'Вставить компонент');
+        assert.equal(container.querySelector('[role="listbox"]'), null);
+        const input = picker.querySelector('input[role="combobox"]');
         const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
         await act(async () => {
             setValue.call(input, 'ca');
             input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
         });
-        assert.deepEqual(Array.from(container.querySelectorAll('[role="option"]')).map(node => node.textContent), ['Card']);
+        assert.deepEqual(Array.from(picker.querySelectorAll('[role="option"]')).map(node => node.textContent), ['Card']);
         await act(async () => input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
         assert.deepEqual(changes, [source.replace('Начало', 'На<Card />чало')]);
         await act(async () => editor.commands.undo());
         assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the component picker inserts beside a code block when the cursor is inside code', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '```js\nconst n = 1;\n```\n\nПосле блока\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: { Card: [{ name: 'children', type: 'ReactNode', possibleTypes: [], possibleValues: [] }] },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const editor = (await waitForContent(container)).editor;
+        await act(async () => editor.commands.setTextSelection(5));
+        await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
+        await act(async () => document.querySelector('button[role="option"]').click());
+        assert.equal(changes.at(-1), source.replace('После блока', '<Card></Card>\n\nПосле блока'));
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('component insertion is immediate and missing required attributes are nonblocking', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'Текст', visualModeEnabled: true, defaultVisualMode: true,
+            components: {
+                Card: [
+                    { name: 'tone', type: 'string', required: true, possibleTypes: [], possibleValues: [] },
+                    { name: 'size', type: 'string', required: false, possibleTypes: [], possibleValues: [] },
+                ],
+                Badge: [{ name: 'tone', type: 'string', required: false, possibleTypes: [], possibleValues: [] }],
+            },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const selectComponent = async (name) => {
+            await act(async () => content.editor.commands.setTextSelection(3));
+            await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
+            const picker = await waitForDialog();
+            const option = [...picker.querySelectorAll('button[role="option"]')].find((node) => node.textContent === name);
+            await act(async () => option.click());
+        };
+        await selectComponent('Card');
+        const cancelled = await waitForDialog();
+        await act(async () => cancelled.querySelector('button[aria-label="Закрыть атрибуты"]').click());
+        assert.equal(document.querySelector('dialog[open]'), null);
+        assert.deepEqual(changes, ['Те<Card />кст']);
+        await act(async () => content.editor.commands.undo());
+        assert.equal(changes.at(-1), 'Текст');
+        await selectComponent('Card');
+        const attributes = await waitForDialog();
+        assert.equal(attributes.querySelector('h2').textContent, 'Атрибуты компонента Card');
+        assert.equal(changes.at(-1), 'Те<Card />кст');
+        const apply = attributes.querySelector('button[aria-label="Применить атрибуты"]');
+        assert.equal(apply.disabled, false);
+        assert.equal(apply.dataset.mdxFieldErrors, 'true');
+        const tone = attributes.querySelector('input[aria-label="tone"]');
+        assert.ok(tone);
+        assert.equal(attributes.querySelector('input[aria-label="size"]'), null);
+        assert.equal(tone.getAttribute('aria-invalid'), 'true');
+        assert.equal(attributes.querySelector('[role="alert"]').textContent, 'Обязательный атрибут');
+        await act(async () => apply.click());
+        assert.equal(document.querySelector('dialog[open]'), null);
+        assert.equal(changes.at(-1), 'Те<Card />кст');
+        await act(async () => container.querySelector('button[aria-label="Атрибуты компонента"]').click());
+        const editing = await waitForDialog();
+        assert.equal(editing.querySelector('input[aria-label="tone"]').getAttribute('aria-invalid'), 'true');
+        assert.equal(editing.querySelector('button[aria-label="Применить атрибуты"]').disabled, false);
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        const enter = async (input, value) => act(async () => {
+            setter.call(input, value);
+            input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        });
+        const add = editing.querySelector('input[aria-label="Добавить атрибут"]');
+        const options = [...editing.querySelectorAll('datalist option')].map(({ value }) => value);
+        assert.deepEqual(options, ['size']);
+        await enter(add, 'size');
+        await act(async () => [...editing.querySelectorAll('button')].find((button) => button.textContent === 'Добавить').click());
+        await enter(editing.querySelector('input[aria-label="size"]'), 'large');
+        await enter(editing.querySelector('input[aria-label="tone"]'), 'warm');
+        assert.equal(editing.querySelector('[role="alert"]'), null);
+        assert.equal(editing.querySelector('button[aria-label="Применить атрибуты"]').dataset.mdxFieldErrors, undefined);
+        await act(async () => editing.querySelector('button[aria-label="Применить атрибуты"]').click());
+        assert.equal(document.querySelector('dialog[open]'), null);
+        assert.equal(changes.at(-1), 'Те<Card size={"large"} tone={"warm"} />кст');
+        await act(async () => content.editor.commands.undo());
+        await act(async () => content.editor.commands.undo());
+        assert.equal(changes.at(-1), 'Текст');
+        await selectComponent('Badge');
+        assert.equal(document.querySelector('dialog[open]'), null);
+        assert.equal(changes.at(-1), 'Те<Badge />кст');
     } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -1245,7 +1390,7 @@ test('component insertion in an empty list item preserves its marker and undo st
         });
         await act(async () => editor.commands.setTextSelection(emptyItem));
         await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
-        await act(async () => container.querySelector('button[role="option"]').click());
+        await act(async () => (await waitForDialog()).querySelector('button[role="option"]').click());
         const inserted = '- До\n- <Card></Card>\n- После\n';
         assert.equal(changes.at(-1), inserted);
         await act(async () => editor.commands.insertContent('текст'));

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
 import { closeHistory } from '@tiptap/pm/history';
@@ -23,6 +23,7 @@ import { LinkDialog } from '../Editor/LinkDialog';
 import { createSourceLinkEdit, type LinkAttributes, type LinkEdit } from '../Editor/linkSource';
 
 import { createVisualSession } from './model';
+import { projectSourceCursor, projectVisualCursor, type SourceCursor } from './cursor';
 import { jsxHeadingLevel, visualExtensions } from './extensions';
 import { createAttributeDraft, type AttributeDraft } from './attributeSource';
 import { VisualAttributesEditor } from './VisualAttributesEditor';
@@ -53,6 +54,8 @@ type Props = {
     fragmentInsertion?: { id: string };
     onFragmentHandled?(): void;
     renderErrors: MdxRenderError[];
+    initialCursor?: SourceCursor;
+    cursorReader?: React.MutableRefObject<(() => SourceCursor | undefined) | undefined>;
 };
 const extensions = [...visualExtensions, visualDiagnosticsExtension];
 
@@ -576,6 +579,8 @@ function VisualDocument({
     attributeLanguage,
     components,
     sourceValue,
+    initialCursor,
+    cursorReader,
     renderErrors,
     fragmentInsertion,
     onFragmentHandled,
@@ -592,6 +597,8 @@ function VisualDocument({
     components?: MdxComponents | null;
     sourceValue: string;
     renderErrors: MdxRenderError[];
+    initialCursor?: SourceCursor;
+    cursorReader?: React.MutableRefObject<(() => SourceCursor | undefined) | undefined>;
     fragmentInsertion?: { id: string };
     onFragmentHandled?(): void;
     onChange(source: string): void;
@@ -622,6 +629,7 @@ function VisualDocument({
         draft: AttributeDraft;
         position: number;
         sourceId: number;
+        creating: boolean;
     }>();
     const lastContent = useRef<JSONContent>(session.content);
     const handledFragment = useRef<typeof fragmentInsertion>();
@@ -757,6 +765,29 @@ function VisualDocument({
         [session],
     );
 
+    const pendingCursor = useRef(initialCursor);
+    useLayoutEffect(() => {
+        if (!editor || !pendingCursor.current) return;
+        const cursor = pendingCursor.current;
+        pendingCursor.current = undefined;
+        const position = projectVisualCursor(session, editor.state.doc, cursor);
+
+        if (position === undefined) return;
+
+        editor.commands.focus(position, { scrollIntoView: true });
+    }, [editor, session]);
+
+    useLayoutEffect(() => {
+        if (!cursorReader || !editor) return undefined;
+
+        cursorReader.current = () =>
+            projectSourceCursor(session, editor.state.doc, sourceValue, editor.state.selection.head);
+
+        return () => {
+            cursorReader.current = undefined;
+        };
+    }, [cursorReader, editor, session, sourceValue]);
+
     useEffect(() => {
         editor?.setEditable(!readOnly && !attributeEdit && !jsxLinkEdit, false);
     }, [editor, readOnly, attributeEdit, jsxLinkEdit]);
@@ -841,47 +872,102 @@ function VisualDocument({
         }
     }, [editor, fragmentInsertion, onFragmentHandled, session]);
 
+    const openAttributes = async (creating = false) => {
+        if (!editor?.isEditable || readOnly) return;
+        const component = selectedComponent(editor.state);
+
+        if (!component) return;
+
+        const { doc } = editor.state;
+        try {
+            const json = doc.toJSON();
+            const source = session.serialize(json);
+            const anchor = session.attributeAnchor(component.sourceId, json);
+            const draft = anchor && (await createAttributeDraft(source, component.opening, anchor));
+
+            if (editor.state.doc !== doc) return;
+
+            if (!draft) throw new Error('Не удалось определить границы открывающего тега.');
+            setAttributeEdit({ source, draft, position: component.position, sourceId: component.sourceId, creating });
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : 'Не удалось открыть атрибуты компонента.');
+        }
+    };
+
     const insertComponent = (componentName: string) => {
         if (!editor?.isEditable || !componentNames.includes(componentName)) return;
         const { state } = editor;
         const { $to } = state.selection;
-        const withChildren = componentAttributes(components?.[componentName]).some(
-            (attribute) => attribute.name === CHILDREN_PROP,
-        );
+        const attributes = componentAttributes(components?.[componentName]);
+        const needsAttributes = attributes.some(({ name, required }) => name !== CHILDREN_PROP && required);
+        const withChildren = attributes.some((attribute) => attribute.name === CHILDREN_PROP);
         const blockType = state.schema.nodes[withChildren ? 'mdxComponent' : 'mdxBlock'];
-        const emptyParagraph = $to.parent.type.name === 'paragraph' && !$to.parent.content.size && $to.depth > 0;
-        const replaceEmptyParagraph =
-            emptyParagraph && $to.node(-1).canReplaceWith($to.index(-1), $to.indexAfter(-1), blockType);
-        const insertAfterParagraph =
-            emptyParagraph &&
-            !replaceEmptyParagraph &&
-            $to.node(-1).canReplaceWith($to.indexAfter(-1), $to.indexAfter(-1), blockType);
-        const inline = !replaceEmptyParagraph && !insertAfterParagraph && $to.parent.isTextblock;
-        try {
-            const component = state.schema.nodeFromJSON(session.createComponent(componentName, withChildren, inline));
-            const cursor = insertAfterParagraph ? $to.after() : $to.pos;
-            const from = replaceEmptyParagraph ? $to.before() : cursor;
-            const to = replaceEmptyParagraph ? $to.after() : from;
-            const transaction = state.tr.replaceWith(from, to, component);
+        const positions: { from: number; to: number; inline: boolean }[] = [];
+        const emptyParagraph = $to.depth > 0 && $to.parent.type.name === 'paragraph' && !$to.parent.content.size;
 
-            if (!transaction.docChanged || transaction.doc.nodeAt(from)?.attrs.sourceId !== component.attrs.sourceId) {
-                throw new Error('Недопустимая позиция для компонента');
-            }
-            transaction.setSelection(
-                component.isAtom
-                    ? NodeSelection.create(transaction.doc, from)
-                    : TextSelection.create(transaction.doc, from + (inline ? 1 : 2)),
-            );
-            session.serialize(transaction.doc.toJSON());
-            editor.view.dispatch(closeHistory(transaction));
-            editor.view.dispatch(
-                closeHistory(editor.state.tr).setMeta('skipTrailingNode', true).setMeta('addToHistory', false),
-            );
-            setPickerOpen(false);
-            editor.commands.focus();
-        } catch {
-            setError('Здесь нельзя вставить компонент. Поставьте курсор в абзац и повторите попытку.');
+        if (emptyParagraph && $to.node(-1).canReplaceWith($to.index(-1), $to.indexAfter(-1), blockType)) {
+            positions.push({ from: $to.before(), to: $to.after(), inline: false });
+        } else if ($to.parent.isTextblock && !$to.parent.type.spec.code && !emptyParagraph) {
+            positions.push({ from: $to.pos, to: $to.pos, inline: true });
+        } else if ($to.parent.canReplaceWith($to.index(), $to.index(), blockType)) {
+            positions.push({ from: $to.pos, to: $to.pos, inline: false });
         }
+
+        for (let { depth } = $to; depth > 0; depth -= 1) {
+            const index = $to.indexAfter(depth - 1);
+
+            if ($to.node(depth - 1).canReplaceWith(index, index, blockType)) {
+                const after = $to.after(depth);
+                positions.push({ from: after, to: after, inline: false });
+            }
+        }
+
+        const nodes = new Map<boolean, ProseMirrorNode>();
+        const insertAt = ({ from, to, inline }: (typeof positions)[number]) => {
+            try {
+                const component =
+                    nodes.get(inline) ??
+                    state.schema.nodeFromJSON(session.createComponent(componentName, withChildren, inline));
+                nodes.set(inline, component);
+                const transaction = state.tr.replaceWith(from, to, component);
+
+                if (
+                    !transaction.docChanged ||
+                    transaction.doc.nodeAt(from)?.attrs.sourceId !== component.attrs.sourceId
+                ) {
+                    return undefined;
+                }
+                transaction.setSelection(
+                    component.isAtom
+                        ? NodeSelection.create(transaction.doc, from)
+                        : TextSelection.create(transaction.doc, from + (inline ? 1 : 2)),
+                );
+                session.serialize(transaction.doc.toJSON());
+
+                return transaction;
+            } catch {
+                // Try the next block boundary if the current Markdown context cannot contain the component.
+                return undefined;
+            }
+        };
+
+        setPickerOpen(false);
+        for (const position of positions) {
+            const transaction = insertAt(position);
+
+            if (transaction) {
+                editor.view.dispatch(closeHistory(transaction));
+                editor.view.dispatch(
+                    closeHistory(editor.state.tr).setMeta('skipTrailingNode', true).setMeta('addToHistory', false),
+                );
+
+                if (needsAttributes) openAttributes(true);
+                else editor.commands.focus();
+
+                return;
+            }
+        }
+        setError('Не удалось вставить компонент рядом с текущим блоком.');
     };
 
     const insertCode = () => {
@@ -920,23 +1006,6 @@ function VisualDocument({
         setAttributeEdit(undefined);
         setJsxLinkEdit(undefined);
         editor?.commands.focus();
-    };
-
-    const openAttributes = async () => {
-        if (!editor?.isEditable || readOnly) return;
-        const component = selectedComponent(editor.state);
-
-        if (!component) return;
-        const source = session.serialize(editor.getJSON());
-        const anchor = session.attributeAnchor(component.sourceId, editor.getJSON());
-        const draft = anchor && (await createAttributeDraft(source, component.opening, anchor));
-
-        if (!draft) {
-            setError('Не удалось определить границы открывающего тега.');
-
-            return;
-        }
-        setAttributeEdit({ source, draft, position: component.position, sourceId: component.sourceId });
     };
 
     const openJsxLink = async () => {
@@ -1001,7 +1070,7 @@ function VisualDocument({
                     readOnly={readOnly || Boolean(attributeEdit || jsxLinkEdit)}
                     renderHeadingSelect={renderHeadingSelect}
                     attributeControls={attributeControls}
-                    openAttributes={openAttributes}
+                    openAttributes={() => openAttributes()}
                     openJsxLink={openJsxLink}
                     validateDocument={session.serialize}
                     insertCode={insertCode}
@@ -1014,6 +1083,7 @@ function VisualDocument({
                 <ComponentPicker
                     names={componentNames}
                     labels={componentLabels}
+                    controls={attributeControls}
                     onSelect={insertComponent}
                     onClose={() => {
                         setPickerOpen(false);
@@ -1025,9 +1095,12 @@ function VisualDocument({
                 <VisualAttributesEditor
                     inDialog
                     draft={attributeEdit.draft}
+                    creating={attributeEdit.creating}
                     controls={attributeControls}
                     language={attributeLanguage}
-                    attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
+                    attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name]).filter(
+                        ({ name }) => name !== CHILDREN_PROP,
+                    )}
                     componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
                     onClose={closeAttributes}
                     onApply={async (source, opening) => applyOpening(attributeEdit, source, opening)}
@@ -1161,6 +1234,8 @@ export function VisualEditor({
     fragmentInsertion,
     onFragmentHandled,
     renderErrors,
+    initialCursor,
+    cursorReader,
 }: Props) {
     const [loaded, setLoaded] = useState<{ source: string; session: Session } | null>(null);
     const lastEmitted = useRef<string | null>(null);
@@ -1209,6 +1284,8 @@ export function VisualEditor({
                     attributeLanguage={attributeLanguage}
                     components={components}
                     sourceValue={value}
+                    initialCursor={initialCursor}
+                    cursorReader={cursorReader}
                     renderErrors={renderErrors}
                     fragmentInsertion={fragmentInsertion}
                     onFragmentHandled={onFragmentHandled}

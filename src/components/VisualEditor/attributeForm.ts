@@ -2,6 +2,7 @@ import type { Expression } from 'estree';
 
 export type AttributeDefinition = {
     name: string;
+    required?: boolean;
     type?: string;
     possibleValues?: readonly (string | number | boolean)[];
     possibleTypes?: readonly string[];

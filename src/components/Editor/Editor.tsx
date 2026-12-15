@@ -23,6 +23,7 @@ import { PreviewPopupButton } from '../PreviewPopup/PreviewPopupButton';
 import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
 import { useNativeFullscreen } from '../../hooks/useNativeFullscreen';
 import { VisualEditor } from '../VisualEditor/VisualEditor';
+import type { SourceCursor } from '../VisualEditor/cursor';
 
 import { ActionTooltip } from './ActionTooltip';
 import { EditorDialog, EditorErrorDialog } from './EditorErrorDialog';
@@ -341,10 +342,44 @@ const EditorInner: FC<EditorProps> = ({
         }
     }, [onEditorChange, value, isFixing, disabled]);
 
+    const initialVisualCursor = useRef<SourceCursor>();
+    const visualCursorReader = useRef<() => SourceCursor | undefined>();
+    const pendingCodeCursor = useRef<SourceCursor>();
+
+    const rememberCodeCursor = () => {
+        const view = ref.current?.view;
+
+        if (view) {
+            initialVisualCursor.current = {
+                source: view.state.doc.toString(),
+                position: view.state.selection.main.head,
+            };
+        }
+    };
+
+    const restoreCodeCursor = useCallback(() => {
+        const cursor = pendingCodeCursor.current;
+        const view = ref.current?.view;
+        pendingCodeCursor.current = undefined;
+
+        if (cursor && view && normalizeLineBreaks(cursor.source) === view.state.doc.toString()) {
+            const anchor = normalizeLineBreaks(cursor.source.slice(0, cursor.position)).length;
+            view.dispatch({ selection: { anchor }, scrollIntoView: true });
+            view.focus();
+        }
+    }, []);
+
+    useLayoutEffect(() => {
+        if (!isVisual) restoreCodeCursor();
+    }, [isVisual, restoreCodeCursor]);
+
     const toggleVisualMode = async () => {
         if (visualOpening.current) return;
         const nextMode = !isVisual;
         setVisualError(null);
+
+        if (nextMode) rememberCodeCursor();
+        else pendingCodeCursor.current = visualCursorReader.current?.();
 
         if (nextMode && value && !disabled) {
             const request = {};
@@ -376,6 +411,7 @@ const EditorInner: FC<EditorProps> = ({
             if (visualOpening.current !== request) return;
             visualOpening.current = null;
             setIsOpeningVisual(false);
+            rememberCodeCursor();
 
             if (
                 formatted !== value &&
@@ -901,13 +937,15 @@ const EditorInner: FC<EditorProps> = ({
                         }}
                     >
                         {showFixDetails && (
-                            <button type="button" onClick={() => setVisualMode(false)}>
+                            <button type="button" onClick={toggleVisualMode}>
                                 Посмотреть правки в коде
                             </button>
                         )}
                         <VisualEditor
                             name={name}
                             labelId={visualLabelId}
+                            initialCursor={initialVisualCursor.current}
+                            cursorReader={visualCursorReader}
                             value={value ?? ''}
                             onChange={(source) => {
                                 setShowFixDetails(false);
