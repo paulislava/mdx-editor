@@ -66,6 +66,16 @@ async function waitForContent(container) {
     assert.fail(container.textContent);
 }
 
+async function waitForDialog() {
+    for (let i = 0; i < 100; i++) {
+        const dialog = document.querySelector('dialog[open]');
+        if (dialog) return dialog;
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    }
+
+    assert.fail('Ошибка должна открываться в модальном окне');
+}
+
 test('visual switch edits formatted content and keeps the resulting MDX in source mode', async () => {
     const source = '# Заголовок\n\nПервый абзац\n\n<Badge tone={\"green\"} />\n';
     const changed = [];
@@ -91,8 +101,8 @@ test('visual switch edits formatted content and keeps the resulting MDX in sourc
         assert.equal(mode.getAttribute('aria-pressed'), 'false');
         assert.equal(container.querySelector('[aria-label="Форматирование MDX"]'), null);
         await act(async () => mode.click());
-        assert.equal(mode.getAttribute('aria-pressed'), 'true');
         let content = await waitForContent(container);
+        assert.equal(mode.getAttribute('aria-pressed'), 'true');
         assert.equal(content.querySelector('h1').textContent, 'Заголовок');
         assert.deepEqual(changed, []);
         await act(async () => mode.click());
@@ -135,12 +145,8 @@ test('invalid MDX stays in the source editor with an explanation', async () => {
         })));
         const mode = container.querySelector('button[aria-label="Визуальный режим"]');
         await act(async () => mode.click());
-        for (let i = 0; i < 60 && mode.getAttribute('aria-pressed') === 'true'; i++) {
-            await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-        }
+        const dialog = await waitForDialog();
         assert.equal(mode.getAttribute('aria-pressed'), 'false');
-        const dialog = document.querySelector('dialog[open]');
-        assert.ok(dialog, "Ошибка должна открываться в модальном окне");
         assert.match(dialog.textContent, /Не удалось открыть визуальный режим/);
         assert.equal(container.querySelector('[role="alert"]'), null);
         await act(async () => dialog.querySelector("button").click());
@@ -166,8 +172,7 @@ test('autofix failure opens a dismissible modal without changing the MDX', async
         })));
         const fix = [...container.querySelectorAll('button')].find(button => button.textContent === 'Исправить');
         await act(async () => fix.click());
-        const dialog = document.querySelector('dialog[open]');
-        assert.ok(dialog);
+        const dialog = await waitForDialog();
         assert.match(dialog.textContent, /Не удалось автоисправить MDX/);
         assert.match(dialog.textContent, /Стенд не вернул ответ/);
         assert.equal(container.querySelector('[role="alert"]'), null);
@@ -627,6 +632,120 @@ test('visual component attributes can be opened and only their opening tag is ed
         assert.ok(editor.can().undo());
         await act(async () => editor.commands.undo());
         assert.equal(changed.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('JSX images reveal their static source only when expanded and keep MDX unchanged', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const source = [
+        '<img src="/block.png" />',
+        'До <img src={"/inline.png"} alt="Схема" /> после.',
+        '<img src={asset.url} />',
+        '![Markdown](/markdown.png)',
+    ].join('\n\n');
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const cards = [...content.querySelectorAll('[data-mdx-image-card]')];
+        assert.equal(cards.length, 2);
+        assert.equal(cards[1].closest('p').textContent.startsWith('До '), true);
+        for (const [index, card] of cards.entries()) {
+            const toggle = card.querySelector('button[aria-expanded]');
+            const image = card.querySelector('img');
+            assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+            assert.equal(image.hidden, true);
+            assert.equal(image.hasAttribute('src'), false);
+            await act(async () => toggle.click());
+            assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+            assert.equal(image.hidden, false);
+            assert.equal(image.getAttribute('src'), index ? '/inline.png' : '/block.png');
+            if (index) assert.equal(image.alt, 'Схема');
+            await act(async () => toggle.click());
+            assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+            assert.equal(image.hidden, true);
+        }
+        assert.ok(content.querySelector('img[src="/markdown.png"]:not([hidden])'));
+        assert.equal(content.querySelectorAll('[data-mdx-component-card]').length, 3);
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Вставить как код converts selected MDX, preserves neighbors and supports undo', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const snippet = '<p>test</p>';
+    const source = '# Заголовок\n\n`' + snippet + '`\n\nПосле  __как было__\n';
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const button = container.querySelector('button[aria-label="Вставить как код"]');
+        assert.ok(button);
+        assert.equal(button.disabled, true);
+        let position;
+        editor.state.doc.descendants((node, pos) => { if (node.text === snippet) position = pos; });
+        await act(async () => editor.commands.setTextSelection({ from: position, to: position + snippet.length }));
+        assert.equal(button.disabled, false);
+        await act(async () => button.click());
+        assert.ok(content.querySelector('[data-mdx-component]'));
+        assert.equal(changes.at(-1), source.replace('`' + snippet + '`', snippet));
+        assert.equal(button.disabled, true);
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Вставить как код preserves inline position and rejects invalid MDX without changing the field', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const source = 'До `<Badge tone="dark" />` после. `<Broken>`';
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const button = container.querySelector('button[aria-label="Вставить как код"]');
+        assert.ok(button.querySelector('svg'));
+        assert.equal(button.textContent, '');
+        const select = async (text) => {
+            let from;
+            editor.state.doc.descendants((node, pos) => { if (node.text === text) from = pos; });
+            await act(async () => editor.commands.setTextSelection({ from, to: from + text.length }));
+        };
+
+        await select('<Badge tone="dark" />');
+        await act(async () => button.click());
+        assert.ok(content.querySelector('p span[data-mdx-component-card]'));
+        assert.deepEqual(changes, [source.replace('`<Badge tone="dark" />`', '<Badge tone="dark" />')]);
+        await select('<Broken>');
+        await act(async () => button.click());
+        assert.match((await waitForDialog()).textContent, /Не удалось разобрать выделенный текст/);
+        assert.equal(changes.length, 1);
+        assert.equal(content.querySelector('code').textContent, '<Broken>');
     } finally {
         await act(async () => root.unmount());
         container.remove();

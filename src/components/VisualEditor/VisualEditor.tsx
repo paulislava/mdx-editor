@@ -3,8 +3,14 @@ import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
 import { closeHistory } from '@tiptap/pm/history';
 import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state';
-import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model';
+import {
+    Fragment as ProseMirrorFragment,
+    Slice,
+    type Node as ProseMirrorNode,
+    type ResolvedPos,
+} from '@tiptap/pm/model';
 import type { Extension } from '@codemirror/state';
+import { ReplaceStep } from '@tiptap/pm/transform';
 
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { ActionIcon } from '../Editor/ActionIcon';
@@ -71,6 +77,20 @@ function includesMdxContent({ selection, doc }: EditorState, entireBlock: boolea
     }
 
     return found;
+}
+
+function selectedCode({ doc, selection }: EditorState) {
+    if (!(selection instanceof TextSelection) || selection.empty) return '';
+    let containsCard = false;
+    doc.nodesBetween(selection.from, selection.to, (node) => {
+        if (node.isAtom && !node.isText && node.type.name !== 'hardBreak') containsCard = true;
+
+        return !containsCard;
+    });
+
+    return containsCard
+        ? ''
+        : doc.textBetween(selection.from, selection.to, '\n\n', (node) => (node.type.name === 'hardBreak' ? '\n' : ''));
 }
 
 function isAllowedLink(value: string) {
@@ -158,6 +178,7 @@ function VisualToolbar({
     readOnly,
     renderHeadingSelect,
     openAttributes,
+    insertCode,
     hasComponents,
     pickerOpen,
     openPicker,
@@ -166,6 +187,7 @@ function VisualToolbar({
     readOnly: boolean;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
     openAttributes(): void;
+    insertCode(): void;
     hasComponents: boolean;
     pickerOpen: boolean;
     openPicker(): void;
@@ -190,6 +212,7 @@ function VisualToolbar({
             blockquote: current.isActive('blockquote'),
             code: current.isActive('code'),
             codeBlock: current.isActive('codeBlock'),
+            canInsertCode: Boolean(selectedCode(current.state).trim()),
             hasComponent: Boolean(selectedComponent(current.state)),
             removeCardLabel: removeCardLabel(current.state),
             protectedInline: includesMdxContent(current.state, false),
@@ -402,6 +425,17 @@ function VisualToolbar({
                     () => editor.chain().focus().toggleCodeBlock().run(),
                     state.protectedBlock,
                 )}
+                <ActionTooltip text="Вставить как код">
+                    <button
+                        type="button"
+                        aria-label="Вставить как код"
+                        disabled={readOnly || !state.canInsertCode}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={insertCode}
+                    >
+                        <ActionIcon name="insertCode" />
+                    </button>
+                </ActionTooltip>
                 <ActionTooltip text="Очистить формат">
                     <button
                         aria-label="Очистить формат"
@@ -773,6 +807,38 @@ function VisualDocument({
         }
     };
 
+    const insertCode = () => {
+        if (!editor?.isEditable) return;
+        const { state } = editor;
+        const snippet = selectedCode(state);
+
+        if (!snippet.trim()) return;
+        const { $from, $to } = state.selection;
+        const wholeBlocks =
+            $from.depth > 0 &&
+            $from.depth === $to.depth &&
+            $from.node(-1) === $to.node(-1) &&
+            $from.parentOffset === 0 &&
+            $to.parentOffset === $to.parent.content.size;
+        const from = wholeBlocks ? $from.before() : $from.pos;
+        const to = wholeBlocks ? $to.after() : $to.pos;
+
+        try {
+            session.insertCode(snippet, !wholeBlocks, (content) => {
+                const replacement = ProseMirrorFragment.fromJSON(state.schema, content.toJSON());
+                const transaction = state.tr.step(new ReplaceStep(from, to, new Slice(replacement, 0, 0)));
+
+                if (!transaction.docChanged) return;
+                session.serialize(transaction.doc.toJSON());
+                transaction.setSelection(TextSelection.near(transaction.doc.resolve(from + replacement.size)));
+                editor.view.dispatch(closeHistory(transaction));
+            });
+            editor.commands.focus();
+        } catch {
+            setError('Не удалось разобрать выделенный текст как MDX или вставить его в это место.');
+        }
+    };
+
     const closeAttributes = () => {
         setAttributeEdit(undefined);
         editor?.commands.focus();
@@ -809,6 +875,7 @@ function VisualDocument({
                     readOnly={readOnly || Boolean(attributeEdit)}
                     renderHeadingSelect={renderHeadingSelect}
                     openAttributes={openAttributes}
+                    insertCode={insertCode}
                     hasComponents={componentNames.length > 0}
                     pickerOpen={pickerOpen}
                     openPicker={() => setPickerOpen((current) => !current)}
@@ -851,6 +918,9 @@ function VisualDocument({
                                 ...node.attrs,
                                 [field]: opening,
                                 attributeCount: session.attributeCount(opening),
+                                ...(node.attrs.label === 'img' && {
+                                    imagePreview: session.imagePreview(opening) ?? null,
+                                }),
                             });
                             session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
                             editor.view.dispatch(closeHistory(transaction));
@@ -866,7 +936,26 @@ function VisualDocument({
             <EditorContent
                 editor={editor}
                 onClick={(event) => {
-                    if (!editor?.isEditable || !(event.target instanceof Element)) return;
+                    if (!(event.target instanceof Element)) return;
+                    const toggle = event.target.closest('[data-mdx-image-toggle]');
+                    const image = toggle
+                        ?.closest('[data-mdx-image-card]')
+                        ?.querySelector<HTMLImageElement>('img[data-mdx-image-src]');
+
+                    if (toggle && image) {
+                        event.preventDefault();
+                        const expanded = toggle.getAttribute('aria-expanded') === 'true';
+
+                        const src = image.dataset.mdxImageSrc;
+
+                        if (src && !expanded && !image.hasAttribute('src')) image.src = src;
+                        toggle.setAttribute('aria-expanded', String(!expanded));
+                        image.hidden = expanded;
+
+                        return;
+                    }
+
+                    if (!editor?.isEditable) return;
                     const fragment = event.target.closest('[data-mdx-fragment]');
 
                     if (fragment) {
@@ -889,6 +978,13 @@ function VisualDocument({
                 }}
                 onDoubleClick={(event) => {
                     if (!editor?.isEditable || !(event.target instanceof Element)) return;
+                    const image = event.target.closest('[data-mdx-image-toggle]')?.closest('[data-mdx-image-card]');
+
+                    if (image) {
+                        openComponentSettings(image);
+
+                        return;
+                    }
                     const heading = event.target.closest('[data-mdx-component-label]');
                     const component = heading?.closest('[data-mdx-component]:not([data-mdx-component-card])');
 

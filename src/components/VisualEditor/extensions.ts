@@ -269,6 +269,16 @@ function component(inline: boolean) {
     });
 }
 
+function imageSource(value: string): string | undefined {
+    const address = value.trim();
+
+    // Reject ASCII control characters before the browser interprets the URL.
+    // eslint-disable-next-line no-control-regex
+    if (!address || /[\u0000-\u0020\u007f]/.test(address)) return undefined;
+
+    return /^(?:https?:|[^:/?#]*[/?#]|[^:/?#]+$)/i.test(address) ? address : undefined;
+}
+
 function opaque(inline: boolean) {
     return Node.create({
         name: inline ? 'mdxInline' : 'mdxBlock',
@@ -282,15 +292,38 @@ function opaque(inline: boolean) {
             displayLabel: { default: null, rendered: false },
             componentCard: { default: false, rendered: false },
             attributeCount: { default: 0, rendered: false },
+            imagePreview: { default: null, rendered: false },
         }),
         renderHTML: ({ node }) => {
             const attrs = { 'data-mdx-opaque': '', contenteditable: 'false', title: node.attrs.raw };
 
             if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
 
+            const label = node.attrs.displayLabel || node.attrs.label;
+            const card = { 'data-mdx-opaque': '', contenteditable: 'false', 'data-mdx-component-card': '' };
+            const src = node.attrs.imagePreview && imageSource(node.attrs.imagePreview.src);
+
+            if (src) {
+                return [
+                    inline ? 'span' : 'div',
+                    { ...card, 'data-mdx-image-card': '' },
+                    [
+                        'span',
+                        { 'data-mdx-image-header': '' },
+                        ['button', { type: 'button', 'data-mdx-image-toggle': '', 'aria-expanded': 'false' }, label],
+                        componentSeparator,
+                        componentSettings(label, node.attrs.attributeCount),
+                    ],
+                    [
+                        'img',
+                        { 'data-mdx-image-src': src, hidden: '', alt: node.attrs.imagePreview.alt, draggable: 'false' },
+                    ],
+                ];
+            }
+
             return [
                 inline ? 'span' : 'div',
-                { 'data-mdx-opaque': '', contenteditable: 'false', 'data-mdx-component-card': '' },
+                card,
                 [
                     inline ? 'span' : 'div',
                     { 'data-mdx-component-card-label': '' },
@@ -319,16 +352,6 @@ const fragment = Node.create({
         `Фрагмент: ${node.attrs.title}`,
     ],
 });
-
-function imageSource(value: string): string | undefined {
-    const address = value.trim();
-
-    // Reject ASCII control characters before the browser interprets the URL.
-    // eslint-disable-next-line no-control-regex
-    if (!address || /[\u0000-\u0020\u007f]/.test(address)) return undefined;
-
-    return /^(?:https?:|[^:/?#]*[/?#]|[^:/?#]+$)/i.test(address) ? address : undefined;
-}
 
 const image = Node.create({
     name: 'image',

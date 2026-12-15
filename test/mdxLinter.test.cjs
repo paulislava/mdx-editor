@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const ts = require('typescript');
 const fs = require('node:fs');
-require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText, filename);
+require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.Node16, esModuleInterop: true } }).outputText, filename);
 const { getMdxDiagnostics, getMdxAutofixErrors } = require('../src/utils/mdxLinter.ts');
 const eyo = require('../src/utils/eyo').default;
 eyo.dictionary.addWord('ёлка');

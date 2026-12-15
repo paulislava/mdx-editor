@@ -320,6 +320,50 @@ export const Surface = styled.div`
         vertical-align: middle;
     }
 
+    .tiptap [data-mdx-component-card][data-mdx-image-card] {
+        flex-direction: column;
+        align-items: flex-start;
+        border-color: transparent;
+        background: transparent;
+    }
+
+    .tiptap [data-mdx-image-header] {
+        display: inline-flex;
+        align-items: center;
+        border: 1px solid var(--mdx-border);
+        border-radius: 4px;
+        background: var(--mdx-surface);
+    }
+
+    .tiptap [data-mdx-image-toggle] {
+        padding: 4px 8px;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        border: 0;
+        border-radius: 3px;
+        background: transparent;
+    }
+
+    .tiptap [data-mdx-image-toggle]:is(:hover, :focus-visible) {
+        background: var(--mdx-active);
+    }
+
+    .tiptap [data-mdx-image-toggle]::after {
+        margin-inline-start: 4px;
+        content: ' ▸';
+    }
+
+    .tiptap [data-mdx-image-toggle][aria-expanded='true']::after {
+        content: ' ▾';
+    }
+
+    .tiptap [data-mdx-image-card] img:not([hidden]) {
+        display: block;
+        margin-block-start: 8px;
+        background: transparent;
+    }
+
     .tiptap [data-mdx-component-card-label] {
         display: flex;
         align-items: center;

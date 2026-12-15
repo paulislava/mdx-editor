@@ -146,7 +146,9 @@ test('ссылочный Markdown и статический JSX показыва
     const input = '![Схема][scheme]\n\n[scheme]: /scheme.png "Подпись"\n\n<img src="/jsx.png" alt="JSX" />\n';
     const session = await open(input);
     const images = nodes(session.content).filter((node) => node.type === 'image');
-    assert.deepEqual(images.map((node) => node.attrs.src), ['/scheme.png', '/jsx.png']);
+    assert.deepEqual(images.map((node) => node.attrs.src), ['/scheme.png']);
+    const card = nodes(session.content).find((node) => node.attrs?.label === 'img');
+    assert.deepEqual(card.attrs.imagePreview, { src: '/jsx.png', alt: 'JSX' });
     assert.equal(session.serialize(session.content), input);
 });
 

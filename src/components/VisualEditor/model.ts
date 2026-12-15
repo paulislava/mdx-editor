@@ -1,7 +1,7 @@
 /* eslint @typescript-eslint/no-use-before-define: ["error", { "functions": false }] */
 // MDX projection and serialization use mutually recursive functions.
 import { getSchema, type JSONContent } from '@tiptap/core';
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Fragment as ProseMirrorFragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 
 import { componentDescription } from '../../utils/componentManifest';
 import { createFragmentReference, standaloneFragmentReference } from '../../utils/fragmentMarker';
@@ -21,6 +21,8 @@ export type VisualSession = {
     createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
     createFragment(documentId: string): JSONContent;
     attributeCount(opening: string): number;
+    imagePreview(opening: string): ImagePreview | undefined;
+    insertCode(source: string, inline: boolean, apply: (content: ProseMirrorFragment) => void): void;
     attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
     acceptComponentRemoval(sourceId: number, doc: JSONContent): void;
     acceptAttributeEdit(sourceId: number, opening: string, doc: JSONContent, expectedSource: string): void;
@@ -40,6 +42,37 @@ export type VisualSource = {
 };
 
 type Mark = NonNullable<JSONContent['marks']>[number];
+
+type ImagePreview = { src: string; alt: string };
+
+function staticImagePreview(node: VisualMdxNode): ImagePreview | undefined {
+    if (node.name !== 'img') return undefined;
+    const attributes = node.attributes as
+        | Array<{
+              type: string;
+              name?: string;
+              value?:
+                  | string
+                  | null
+                  | {
+                        data?: { estree?: { body?: Array<{ expression?: { type: string; value?: unknown } }> } };
+                    };
+          }>
+        | undefined;
+
+    if (attributes?.some((attribute) => attribute.type !== 'mdxJsxAttribute')) return undefined;
+    const read = (name: string) => {
+        const value = attributes?.filter((attribute) => attribute.name === name).at(-1)?.value;
+
+        if (typeof value === 'string') return value;
+        const expression = value?.data?.estree?.body?.[0]?.expression;
+
+        return expression?.type === 'Literal' && typeof expression.value === 'string' ? expression.value : undefined;
+    };
+    const src = read('src');
+
+    return src ? { src, alt: read('alt') ?? '' } : undefined;
+}
 
 function position(node: Pick<VisualMdxNode, 'position'>): SourceRange | undefined {
     const start = node.position?.start.offset;
@@ -173,25 +206,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
             });
         }
 
-        if (ast.name !== 'img' || ast.children?.length || !raw(ast).endsWith('/>')) return undefined;
-        const attrs = ast.attributes as ({ type: string; name?: string; value?: unknown } & {
-            position?: VisualMdxNode['position'];
-        })[];
-
-        if (attrs.some((item) => item.type !== 'mdxJsxAttribute')) return undefined;
-        const staticAttribute = (name: string) => {
-            const attr = attrs.find((item) => item.name === name);
-
-            return typeof attr?.value === 'string' ? attr.value : null;
-        };
-        const src = staticAttribute('src');
-
-        if (!src) return undefined;
-
-        return remember(ast, {
-            type: 'image',
-            attrs: { src, alt: staticAttribute('alt') ?? '', title: staticAttribute('title'), raw: raw(ast) },
-        });
+        return undefined;
     }
 
     function remember(ast: VisualMdxNode, node: JSONContent): JSONContent {
@@ -229,6 +244,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     displayLabel,
                     componentCard: true,
                     attributeCount,
+                    imagePreview: staticImagePreview(ast),
                 },
             });
         }
@@ -311,7 +327,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     return marked({ type: 'hardBreak' });
                 }
 
-                return marked(image(ast) ?? component(ast, true));
+                return marked(component(ast, true));
             case 'mdxTextExpression':
                 return marked(
                     opaque(ast, true, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : 'Выражение MDX'),
@@ -450,11 +466,8 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                         }),
                     ),
                 );
-            case 'mdxJsxFlowElement': {
-                const picture = image(ast);
-
-                return picture ? rememberBlock('paragraph', undefined, [picture]) : component(ast, false);
-            }
+            case 'mdxJsxFlowElement':
+                return component(ast, false);
             case 'mdxFlowExpression': {
                 const { start, end } = range(ast);
                 const fragmentId = standaloneFragmentReference(source, start, end)?.id;
@@ -540,6 +553,7 @@ function protectedStructure(
     delete attrs.attributeCount;
     delete attrs.displayLabel;
     delete attrs.componentCard;
+    delete attrs.imagePreview;
 
     return [[node.type, attrs, descendants]];
 }
@@ -564,6 +578,7 @@ function semanticDocument(node: JSONContent): JSONContent {
     delete attrs.attributeCount;
     delete attrs.displayLabel;
     delete attrs.componentCard;
+    delete attrs.imagePreview;
     const marks = node.marks
         ?.filter((mark) => mark.type !== 'mdxSource')
         .map((mark) =>
@@ -692,6 +707,52 @@ export async function createVisualSession(
     const session: VisualSession = {
         content: original.toJSON(),
         projectDiagnosticSource: reproject,
+        insertCode(snippet, inline, apply) {
+            // The prefix gives MDX the same phrasing context as text before an inline selection.
+            const prefix = inline ? 'x ' : '';
+            const input = prefix + snippet;
+            const parsed = reproject(input).doc;
+            const addedIds: number[] = [];
+            const register = (node: ProseMirrorNode): ProseMirrorNode => {
+                const children: ProseMirrorNode[] = [];
+                node.forEach((child) => children.push(register(child)));
+
+                if (node.isText) {
+                    return node.mark(node.marks.filter((mark) => mark.type.name !== 'mdxSource'));
+                }
+
+                const sourceId = protectedTypes.has(node.type.name) ? -newComponents.size - 1 : null;
+                const copy = node.type.create({ ...node.attrs, sourceId }, children, node.marks);
+
+                if (sourceId !== null) {
+                    newComponents.set(sourceId, copy.toJSON());
+                    addedIds.push(sourceId);
+                }
+
+                return copy;
+            };
+
+            if (inline && (parsed.childCount !== 1 || parsed.firstChild?.type.name !== 'paragraph')) {
+                throw new Error('Многострочный MDX нужно выделить целыми абзацами.');
+            }
+
+            const selectedFragment =
+                prefix && parsed.firstChild ? parsed.firstChild.content.cut(prefix.length) : parsed.content;
+            const nodes: ProseMirrorNode[] = [];
+
+            try {
+                selectedFragment.forEach((node) => nodes.push(register(node)));
+                apply(ProseMirrorFragment.fromArray(nodes));
+            } catch (error) {
+                addedIds.forEach((id) => newComponents.delete(id));
+                throw error;
+            }
+        },
+        imagePreview(opening) {
+            const node = parse(opening).children?.[0];
+
+            return node && staticImagePreview(node);
+        },
         attributeCount(opening) {
             try {
                 const name = /^<([A-Za-z][\w.:-]*)/.exec(opening)?.[1];
