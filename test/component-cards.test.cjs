@@ -18,7 +18,8 @@ test('карточки показывают название и число ат�
     try {
         const cards = element.querySelectorAll('[data-mdx-component-card]');
         assert.equal(cards.length, 3);
-        assert.deepEqual([...cards].map(card => card.textContent), ['Card · 5 атрибутов', 'Badge · 1 атрибут', 'Empty · 1 атрибут']);
+        assert.deepEqual([...cards].map(card => card.textContent.trim()), ['Card · 5', 'Badge · 1', 'Empty · 1']);
+        assert.deepEqual([...cards].map(card => card.querySelector('button[data-mdx-component-settings]').textContent), ['5', '1', '1']);
         assert.equal(cards[1].tagName, 'SPAN');
         assert.equal(element.querySelector('table, input'), null);
         assert.equal(session.serialize(editor.getJSON()), source);
@@ -37,11 +38,12 @@ test('карточки и контейнеры показывают подпис
     const editor = new Editor({ element, extensions: visualExtensions, content: session.content });
     try {
         const cardLabels = element.querySelectorAll('[data-mdx-component-card-label]');
-        assert.deepEqual(Array.from(cardLabels, (label) => label.textContent), ['Карточка · 2 атрибута', 'Legacy']);
+        assert.deepEqual(Array.from(cardLabels, (label) => label.textContent), ['Карточка', 'Legacy']);
         const componentLabels = element.querySelectorAll('[data-mdx-component-label]');
         assert.match(componentLabels[0].textContent, /^Панель\s/);
         assert.equal(componentLabels[0].getAttribute('aria-label'), 'Свернуть Панель');
-        assert.equal(componentLabels[1].textContent, 'Пустая карточка · 1 атрибут');
+        assert.equal(componentLabels[1].textContent, 'Пустая карточка');
+        assert.equal(element.querySelector('[aria-label="Настройки компонента Legacy"]').textContent, '0');
         assert.equal(session.serialize(editor.getJSON()), source);
 
         const doc = editor.getJSON();

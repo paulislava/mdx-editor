@@ -172,7 +172,11 @@ export const Surface = styled.div`
         padding: 0.25em 0.55em;
     }
 
-    .tiptap:focus-within [data-mdx-parent-level] {
+    .tiptap [data-mdx-component][data-mdx-collapsed] {
+        border-color: transparent;
+    }
+
+    .tiptap:focus-within [data-mdx-parent-level]:not([data-mdx-collapsed]) {
         border-color: color-mix(in srgb, var(--mdx-border) 50%, hsl(var(--mdx-parent-hue) 55% 55%));
     }
 
@@ -253,17 +257,30 @@ export const Surface = styled.div`
     }
 
     .tiptap button[data-mdx-component-settings] {
-        min-width: 32px;
-        min-height: 32px;
-        padding: 2px;
+        align-self: center;
+        min-width: 24px;
+        min-height: 24px;
+        margin-inline-end: 4px;
+        padding: 2px 5px;
         color: var(--mdx-muted);
+        background: var(--mdx-active);
         border: 0;
-        border-inline-start: 1px solid var(--mdx-border);
-        border-radius: 0 3px 3px 0;
-        vertical-align: middle;
+        border-radius: 4px;
+        font: 0.85em monospace;
     }
 
-    .tiptap[contenteditable='false'] button[data-mdx-component-settings] {
+    .tiptap button[data-mdx-component-settings]:hover:not(:disabled) {
+        color: var(--mdx-color);
+        background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
+    }
+
+    .tiptap [data-mdx-component-separator] {
+        align-self: center;
+        padding-inline: 2px 4px;
+        color: var(--mdx-muted);
+    }
+
+    .tiptap[contenteditable='false'] :is(button[data-mdx-component-settings], [data-mdx-component-separator]) {
         display: none;
     }
 
@@ -276,17 +293,9 @@ export const Surface = styled.div`
         white-space: nowrap;
     }
 
-    .tiptap button[data-mdx-component-label] > [hidden] {
-        display: none;
-    }
-
     .tiptap :is([data-mdx-component], [data-mdx-component-card]).ProseMirror-selectednode {
         background: var(--mdx-active);
         outline: 1px solid var(--mdx-accent);
-    }
-
-    .tiptap [data-mdx-attribute-count] {
-        color: var(--mdx-muted);
     }
 
     .tiptap [data-mdx-component-card] {

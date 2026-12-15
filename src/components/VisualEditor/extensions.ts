@@ -74,31 +74,26 @@ function componentTitle(name: string, count: number) {
     return `${name} · ${count} ${forms[attributePlural.select(count)] ?? 'атрибутов'}`;
 }
 
-function componentSettings(name: string): DOMOutputSpec {
+const componentSeparator: DOMOutputSpec = [
+    'span',
+    { 'data-mdx-component-separator': '', 'aria-hidden': 'true' },
+    ' · ',
+];
+
+function componentSettings(name: string, count: number): DOMOutputSpec {
     const label = `Настройки компонента ${name}`;
 
     return [
         'button',
         {
             'data-mdx-component-settings': '',
+            'data-mdx-attribute-count': '',
             'aria-label': label,
             title: label,
             type: 'button',
             contenteditable: 'false',
         },
-        [
-            'http://www.w3.org/2000/svg svg',
-            { 'aria-hidden': 'true', viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none' },
-            [
-                'path',
-                {
-                    d: 'M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4',
-                    stroke: 'currentColor',
-                    'stroke-width': '1.75',
-                    'stroke-linecap': 'round',
-                },
-            ],
-        ],
+        String(count),
     ];
 }
 
@@ -126,24 +121,21 @@ function component(inline: boolean) {
                 const header = document.createElement('span');
                 const settings = DOMSerializer.renderSpec(
                     document,
-                    componentSettings(node.attrs.displayLabel || node.attrs.name),
+                    componentSettings(node.attrs.displayLabel || node.attrs.name, node.attrs.attributeCount),
                 ).dom;
                 const text = document.createTextNode('');
-                const count = document.createElement('span');
                 const caret = document.createTextNode('');
                 const contentDOM = document.createElement(tag);
                 dom.dataset.mdxComponent = '';
                 button.dataset.mdxComponentLabel = '';
                 button.type = 'button';
                 button.contentEditable = 'false';
-                count.dataset.mdxAttributeCount = '';
-                count.setAttribute('aria-hidden', 'true');
-                button.append(text, count, caret);
+                button.append(text, caret);
                 button.style.cursor = 'pointer';
                 contentDOM.dataset.mdxComponentContent = '';
                 header.dataset.mdxComponentHeader = '';
                 header.contentEditable = 'false';
-                header.append(button, settings);
+                header.append(button, DOMSerializer.renderSpec(document, componentSeparator).dom, settings);
                 dom.append(header, contentDOM);
                 let currentNode = node;
                 let expanded = true;
@@ -157,6 +149,7 @@ function component(inline: boolean) {
 
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
+                    dom.toggleAttribute('data-mdx-collapsed', !card && !expanded);
 
                     if (inline) {
                         let multiline = /[\r\n]/.test(currentNode.textContent);
@@ -169,8 +162,7 @@ function component(inline: boolean) {
                     }
                     const attributeCount = currentNode.attrs.attributeCount as number;
                     text.data = label;
-                    count.hidden = !attributeCount;
-                    count.textContent = attributeCount ? componentTitle('', attributeCount) : '';
+                    settings.textContent = String(attributeCount);
                     caret.data = card ? '' : ` ${expanded ? '▾' : '▸'}`;
 
                     if (card) {
@@ -250,8 +242,11 @@ function component(inline: boolean) {
                         mutation.target === header ||
                         header.contains(mutation.target) ||
                         (mutation.type === 'attributes' &&
-                            mutation.target === contentDOM &&
-                            mutation.attributeName === 'hidden'),
+                            ((mutation.target === contentDOM && mutation.attributeName === 'hidden') ||
+                                (mutation.target === dom &&
+                                    ['data-mdx-collapsed', 'data-mdx-multiline', 'data-mdx-component-card'].includes(
+                                        mutation.attributeName ?? '',
+                                    )))),
                 };
             };
 
@@ -299,9 +294,10 @@ function opaque(inline: boolean) {
                 [
                     inline ? 'span' : 'div',
                     { 'data-mdx-component-card-label': '' },
-                    componentTitle(node.attrs.displayLabel || node.attrs.label, node.attrs.attributeCount),
+                    node.attrs.displayLabel || node.attrs.label,
                 ],
-                componentSettings(node.attrs.displayLabel || node.attrs.label),
+                componentSeparator,
+                componentSettings(node.attrs.displayLabel || node.attrs.label, node.attrs.attributeCount),
             ];
         },
     });

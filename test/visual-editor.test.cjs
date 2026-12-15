@@ -649,7 +649,8 @@ test('component card opens the popup with its boolean attribute', async () => {
         })));
         const content = await waitForContent(container);
         const card = content.querySelector('[data-mdx-component-card-label]');
-        assert.equal(card.textContent, 'DsplS · 3 атрибута');
+        assert.equal(card.textContent, 'DsplS');
+        assert.equal(card.parentElement.querySelector('[data-mdx-attribute-count]').textContent, '3');
         assert.ok(!content.querySelector('[role="checkbox"]'));
         await act(async () => card.click());
         const dialog = document.querySelector('dialog[open]');
@@ -872,8 +873,8 @@ test('double-click opens the nested component attributes and shows both counts',
         const content = await waitForContent(container);
         const outer = content.querySelector('[aria-label="Свернуть ResponsiveStyle"]');
         const inner = content.querySelector('[aria-label="Свернуть BlogTable"]');
-        assert.equal(outer.querySelector('[data-mdx-attribute-count]')?.textContent.trim(), '· 1 атрибут');
-        assert.equal(inner.querySelector('[data-mdx-attribute-count]')?.textContent.trim(), '· 2 атрибута');
+        assert.equal(outer.parentElement.querySelector('[data-mdx-attribute-count]')?.textContent.trim(), '1');
+        assert.equal(inner.parentElement.querySelector('[data-mdx-attribute-count]')?.textContent.trim(), '2');
         await act(async () => inner.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })));
         assert.ok(document.querySelector('dialog[open] [aria-label="Атрибуты компонента BlogTable"]'));
         assert.deepEqual(changes, []);
@@ -904,7 +905,7 @@ test('settings buttons open the correct nested or inline component without foldi
         assert.equal(header, fold.parentElement);
         assert.equal(getComputedStyle(header).alignItems, 'stretch');
         assert.equal(parseFloat(getComputedStyle(header).gap), 0);
-        assert.match(getComputedStyle(panelSettings).getPropertyValue('border-inline-start'), /^1px solid/);
+        assert.equal(getComputedStyle(panelSettings).borderRadius, '4px');
         assert.equal(getComputedStyle(panelSettings).borderWidth, '0px');
         assert.equal(getComputedStyle(header.nextElementSibling).marginBlockStart, '0.35em');
         await act(async () => panelSettings.click());
@@ -912,6 +913,10 @@ test('settings buttons open the correct nested or inline component without foldi
         assert.equal(dialog.querySelector('h2').textContent, 'Атрибуты компонента Panel');
         assert.equal(fold.getAttribute('aria-expanded'), 'true');
         await act(async () => dialog.dispatchEvent(new window.Event('cancel', { cancelable: true })));
+        await act(async () => fold.click());
+        const folded = fold.closest('[data-mdx-component]');
+        assert.equal(getComputedStyle(folded).borderColor, 'transparent');
+        await act(async () => fold.click());
         await act(async () => badgeSettings.click());
         assert.equal(document.querySelector('dialog[open] h2').textContent, 'Атрибуты компонента Badge');
         assert.deepEqual(changes, []);
