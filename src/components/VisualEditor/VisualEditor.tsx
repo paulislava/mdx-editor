@@ -312,7 +312,18 @@ function setSelectedTextStyle(editor: TiptapEditor, level: HeadingLevel | undefi
 
     if (!(selection instanceof TextSelection) || !$from.sameParent($to)) return false;
 
-    if (block.type === schema.nodes.mdxInlineComponent) {
+    const linkedText = !selection.empty && schema.marks.link.isInSet($from.nodeAfter?.marks ?? []);
+    let withinLink = Boolean(linkedText);
+
+    if (linkedText) {
+        block.nodesBetween($from.parentOffset, $to.parentOffset, (node) => {
+            if (!linkedText.isInSet(node.marks)) withinLink = false;
+
+            return false;
+        });
+    }
+
+    if (block.type === schema.nodes.mdxInlineComponent || withinLink) {
         const { mdxInlineHeading } = schema.marks;
         let { from, to } = selection;
 

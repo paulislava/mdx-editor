@@ -34,3 +34,19 @@ test('MDX formatting preserves adjacent component names and leaves standalone co
     assert.match(formatted, /\{\/\* В примере \*\/\}\n\n<Badge \/>/);
     assert.equal(await formatMdx(formatted), formatted);
 });
+
+test('formatting a named paired component onto one line retains its adjacent comment', async () => {
+    const source = '{/* Карточка */}\n<Badge>\n  текст\n</Badge>\n\n{/* Заголовок */}\n<h4>Текст <a href="/doc">ссылка</a></h4>\n';
+    const formatted = await formatMdx(source);
+
+    assert.match(formatted, /^\{\/\* Карточка \*\/\}\n<Badge>текст<\/Badge>/);
+    assert.match(formatted, /\{\/\* Заголовок \*\/\}\n<h4>/);
+    const { createVisualSession } = require('../src/components/VisualEditor/model.ts');
+    const session = await createVisualSession(formatted);
+    const labels = (node) => [
+        ...(node.attrs?.commentLabel ? [node.attrs.commentLabel] : []),
+        ...(node.content ?? []).flatMap(labels),
+    ];
+    assert.deepEqual(labels(session.content), ['Карточка', 'Заголовок']);
+    assert.equal(await formatMdx(formatted), formatted);
+});

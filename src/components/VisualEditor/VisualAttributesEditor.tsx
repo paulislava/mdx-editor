@@ -1500,6 +1500,16 @@ export function VisualAttributesEditor({
                                                 draggedField.current = field.name;
                                                 event.dataTransfer.effectAllowed = 'move';
                                                 event.dataTransfer.setData('application/x-mdx-attribute', field.name);
+                                                const row = event.currentTarget.closest('.mdx-attribute-row');
+
+                                                if (row) {
+                                                    const { left, top } = row.getBoundingClientRect();
+                                                    event.dataTransfer.setDragImage(
+                                                        row,
+                                                        event.clientX - left,
+                                                        event.clientY - top,
+                                                    );
+                                                }
                                             }}
                                             onDragEnd={() => {
                                                 draggedField.current = undefined;

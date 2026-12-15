@@ -2969,3 +2969,33 @@ test('ArrowLeft exits an inline JSX card at its exact boundary without skipping 
         container.remove();
     }
 });
+
+test('inline heading inside a link with only href preserves a single link', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'До <a href="/doc">ссылка<br />test</a> после.',
+            visualModeEnabled: true, defaultVisualMode: true, onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const { editor } = content;
+        let from;
+        editor.state.doc.descendants((node, pos) => { if (node.text === 'test') from = pos; });
+        await act(async () => editor.commands.setTextSelection({ from, to: from + 4 }));
+        await act(async () => {
+            const select = container.querySelector('select[aria-label="Стиль текста"]');
+            select.value = '1';
+            select.dispatchEvent(new window.Event('change', { bubbles: true }));
+        });
+        assert.equal(content.querySelectorAll('a').length, 1);
+        assert.equal(content.querySelector('a [role="heading"]')?.textContent, 'test');
+        assert.match(changes.at(-1), /^До <a href="\/doc">ссылка<br \/><span/);
+        assert.match(changes.at(-1), /<\/span><\/a> после\.$/);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

@@ -52,15 +52,14 @@ export function findComponentLabelComment(position: ResolvedPos) {
 
     const card = position.nodeAfter;
 
-    if (
-        !position.depth ||
-        position.parent.type.name !== 'paragraph' ||
-        card?.type.name !== 'mdxInline' ||
-        !card.attrs.componentCard ||
-        !supportsInlineCard(card.attrs.label, card.attrs.raw)
-    ) {
-        return undefined;
-    }
+    if (!position.depth || position.parent.type.name !== 'paragraph' || !card) return undefined;
+    const pairedComponent = card.type.name === 'mdxInlineComponent' && position.parent.childCount === 1;
+    const inlineCard =
+        card.type.name === 'mdxInline' &&
+        card.attrs.componentCard &&
+        supportsInlineCard(card.attrs.label, card.attrs.raw);
+
+    if (!pairedComponent && !inlineCard) return undefined;
 
     for (let index = 0; index < position.index(); index += 1) {
         if (!position.parent.child(index).isText) return undefined;

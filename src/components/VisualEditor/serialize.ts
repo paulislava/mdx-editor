@@ -321,7 +321,13 @@ export function serializeVisualDocument(
                 if (mark.type === 'code') {
                     ast.push({ type: 'inlineCode', value: run.map((part) => part.text ?? '').join('') });
                 } else {
-                    const jsxLink = mark.type === 'link' && (mark.attrs?.target != null || mark.attrs?.rel != null);
+                    const authoredJsxLink = spans.get(sourceMark(node))?.ast.name === 'a';
+                    const inlineHeading = run.some((part) =>
+                        marks(part).some((item) => item.type === 'mdxInlineHeading'),
+                    );
+                    const jsxLink =
+                        mark.type === 'link' &&
+                        (mark.attrs?.target != null || mark.attrs?.rel != null || (authoredJsxLink && inlineHeading));
                     const content = inlineAst(run, inCell, depth + 1, inJsxLink || jsxLink);
                     switch (mark.type) {
                         case 'link': {

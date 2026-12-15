@@ -12,11 +12,13 @@ function componentNames(source: string, document: VisualMdxNode) {
     const names: { identity: string; start: number; end: number; breaks: number }[] = [];
     const visit = ({ children = [] }: VisualMdxNode) => {
         children.forEach((comment, index) => {
-            const component = children[index + 1];
+            const following = children[index + 1];
+            const component =
+                following?.type === 'paragraph' && following.children?.length === 1 ? following.children[0] : following;
 
             if (
                 comment.type === 'mdxFlowExpression' &&
-                component?.type === 'mdxJsxFlowElement' &&
+                (component?.type === 'mdxJsxFlowElement' || component?.type === 'mdxJsxTextElement') &&
                 comment.position &&
                 component.position
             ) {

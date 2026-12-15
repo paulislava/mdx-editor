@@ -891,6 +891,7 @@ test('dropping a handle over another value reorders rows without inserting text 
     document.body.append(container);
     const root = createRoot(container);
     const transferred = new Map();
+    let dragImage;
     try {
         await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
             draft, onApply: async () => {}, onClose() {},
@@ -902,12 +903,16 @@ test('dropping a handle over another value reorders rows without inserting text 
         const dispatch = (target, type) => {
             const event = new window.MouseEvent(type, { clientY: 75, bubbles: true, cancelable: true });
             Object.defineProperty(event, 'dataTransfer', {
-                value: { setData: (format, value) => transferred.set(format, value) },
+                value: {
+                    setData: (format, value) => transferred.set(format, value),
+                    setDragImage: (element) => { dragImage = element; },
+                },
             });
             target.dispatchEvent(event);
             return event;
         };
         await React.act(async () => dispatch(handle, 'dragstart'));
+        assert.ok(dragImage === handle.closest('.mdx-attribute-row'), 'Drag preview uses the full row');
         assert.equal(transferred.has('text/plain'), false);
         await React.act(async () => assert.equal(dispatch(css, 'drop').defaultPrevented, true));
         assert.equal(editorText(css), 'height: 12px;');
