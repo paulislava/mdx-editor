@@ -363,7 +363,38 @@ test('Fragments uses an accessible icon and grey toolbar actions have an enabled
     }
 });
 
-test('the active editor and service control share one square border at their seam', async () => {
+test('source toolbar controls have equal height and rounded corners above the code surface', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '# Заголовок',
+            visualModeEnabled: true,
+            toolbarActions: React.createElement('button', {
+                type: 'button', role: 'combobox', 'aria-label': 'Сервис',
+            }, 'Блог'),
+            onChange() {},
+        })));
+        const service = container.querySelector('[role="combobox"]');
+        const buttons = container.querySelectorAll('[data-mdx-toolbar-action]');
+        assert.ok(buttons.length > 3);
+        assert.equal(getComputedStyle(service).height, '36px');
+        for (const button of [service, ...buttons]) {
+            assert.equal(getComputedStyle(button).height, '36px');
+            assert.equal(getComputedStyle(button).borderRadius, '4px');
+        }
+        const codeSurface = getComputedStyle(container.querySelector('.cm-editor').parentElement);
+        assert.equal(codeSurface.marginTop, '8px');
+        assert.equal(codeSurface.borderRadius, '4px');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the visual toolbar rounds only the upper corners above the shared border', async () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -382,7 +413,10 @@ test('the active editor and service control share one square border at their sea
         await waitForContent(container);
         const service = container.querySelector('[role="combobox"]');
         const surface = container.querySelector('[aria-label="Форматирование MDX"]').parentElement;
-        assert.equal(getComputedStyle(service).borderRadius, '0');
+        const modeButton = container.querySelector('[aria-label="Визуальный режим"]');
+        assert.equal(getComputedStyle(service).borderRadius, '4px 4px 0 0');
+        assert.equal(getComputedStyle(modeButton).borderRadius, '4px 4px 0 0');
+        assert.equal(getComputedStyle(modeButton).height, '36px');
         const buttonRules = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).filter(
             rule => rule.style?.getPropertyValue('border-bottom-width') === '0' && rule.selectorText?.includes('combobox') && service.matches(rule.selectorText),
         );

@@ -47,7 +47,9 @@ ThemedCodeMirror.displayName = 'ThemedCodeMirror';
 export const CodeMirror = styled(ThemedCodeMirror).attrs(({ theme }) => ({
     colorMode: getCodeTheme(theme.colors?.neutral0),
 }))`
+    margin-top: 8px;
     margin-bottom: 0.8rem;
+    border-radius: 4px;
     max-height: calc(100vh - 90px);
     overflow-y: scroll;
 
@@ -123,21 +125,17 @@ export const Buttons = styled.div<{ $aligned?: boolean; $flush?: boolean }>`
     width: 100%;
     box-sizing: border-box;
     justify-content: space-between;
-    align-items: flex-end;
+    align-items: flex-start;
     position: relative;
 
-    ${({ $flush }) =>
-        $flush &&
-        css`
-            &&& [role='combobox'],
-            &&& [data-mdx-toolbar-action] {
-                border-radius: 0;
-                border-bottom-width: 0;
-                box-sizing: border-box;
-                height: 36px;
-                min-height: 36px;
-            }
-        `}
+    &&& [role='combobox'],
+    &&& [data-mdx-toolbar-action] {
+        border-radius: ${({ $flush }) => ($flush ? '4px 4px 0 0' : '4px')};
+        border-bottom-width: ${({ $flush }) => ($flush ? '0' : '1px')};
+        box-sizing: border-box;
+        height: 36px;
+        min-height: 36px;
+    }
 
     && [role='combobox']:hover:not([aria-disabled='true']):not(:disabled) {
         background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
@@ -148,6 +146,7 @@ export const Buttons = styled.div<{ $aligned?: boolean; $flush?: boolean }>`
 export const ButtonsGroup = styled.div<{ $end?: boolean }>`
     display: flex;
     flex-flow: row wrap;
+    align-items: flex-start;
     gap: 8px;
 
     ${({ $end }) =>
@@ -155,7 +154,6 @@ export const ButtonsGroup = styled.div<{ $end?: boolean }>`
         css`
             margin-inline-start: auto;
             justify-content: flex-end;
-            align-items: flex-end;
         `}
 `;
 
@@ -166,7 +164,6 @@ export const ActionButton = styled.div.attrs<{ 'data-mdx-toolbar-action'?: strin
     color: ${({ theme }) => theme.colors?.neutral800 || '#32324d'};
     text-align: center;
     padding: 8px;
-    border-radius: 4px 4px 0 0;
     cursor: pointer;
     border: 1px solid ${({ theme }) => theme.colors?.neutral200 || '#c0c0cf'};
     min-width: 32px;
@@ -246,7 +243,6 @@ export const ModeToggle = styled.button.attrs<{ 'data-mdx-toolbar-action'?: stri
     color: ${({ theme }) => theme.colors?.neutral700 || '#45455c'};
     background: ${({ theme }) => theme.colors?.neutral0 || '#fff'};
     border: 1px solid ${({ theme }) => theme.colors?.neutral300 || '#bcbccd'};
-    border-radius: 4px;
     cursor: pointer;
 
     &:disabled {
@@ -263,7 +259,6 @@ export const ModeToggle = styled.button.attrs<{ 'data-mdx-toolbar-action'?: stri
         color: #fff;
         background: ${({ theme }) => theme.colors?.buttonPrimary600 || '#4945ff'};
         border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
-        border-radius: 0;
         box-shadow: inset 0 2px 4px rgb(0 0 0 / 24%);
     }
 `;
