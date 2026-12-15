@@ -1032,6 +1032,8 @@ test('settings buttons open the correct nested or inline component without foldi
         assert.ok(badgeSettings.closest('p'));
         const header = panelSettings.parentElement;
         assert.equal(header, fold.parentElement);
+        assert.equal(getComputedStyle(fold).outline, 'none');
+        assert.equal(getComputedStyle(fold).backgroundColor, 'rgba(0, 0, 0, 0)');
         assert.equal(getComputedStyle(header).alignItems, 'stretch');
         assert.equal(parseFloat(getComputedStyle(header).gap), 0);
         assert.equal(getComputedStyle(panelSettings).borderRadius, '4px');

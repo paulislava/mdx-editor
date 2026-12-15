@@ -232,7 +232,7 @@ export const Surface = styled.div`
         outline: none;
     }
 
-    .tiptap [data-mdx-component-header] {
+    .tiptap :is([data-mdx-component-header], [data-mdx-image-header]) {
         display: inline-flex;
         align-items: stretch;
         gap: 0;
@@ -240,6 +240,15 @@ export const Surface = styled.div`
         border-radius: 4px;
         vertical-align: middle;
         white-space: nowrap;
+        background: var(--mdx-surface);
+    }
+
+    .tiptap :is([data-mdx-component-header], [data-mdx-image-header]):has(> :focus-visible) {
+        border-color: var(--mdx-accent);
+
+        @media (forced-colors: active) {
+            border-color: Highlight;
+        }
     }
 
     .tiptap span[data-mdx-component] > [data-mdx-component-content]:not([hidden]) {
@@ -269,7 +278,8 @@ export const Surface = styled.div`
         font: 0.85em monospace;
     }
 
-    .tiptap[contenteditable='true'] button[data-mdx-component-settings]:hover:not(:disabled) {
+    .tiptap[contenteditable='true'] button[data-mdx-component-settings]:is(:hover, :focus-visible):not(:disabled) {
+        outline: none;
         color: var(--mdx-color);
         background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
     }
@@ -280,10 +290,6 @@ export const Surface = styled.div`
         color: var(--mdx-muted);
     }
 
-    &[data-mdx-read-only] .tiptap :is(button[data-mdx-component-settings], [data-mdx-component-separator]) {
-        display: none;
-    }
-
     .tiptap button[data-mdx-component-label] {
         display: inline-flex;
         align-items: center;
@@ -291,6 +297,16 @@ export const Surface = styled.div`
         border: 0;
         border-radius: 3px 0 0 3px;
         white-space: nowrap;
+    }
+
+    .tiptap :is(button[data-mdx-component-label], button[data-mdx-image-toggle]),
+    .tiptap :is(button[data-mdx-component-label], button[data-mdx-image-toggle]):hover:not(:disabled) {
+        outline: none;
+        background: transparent;
+    }
+
+    &[data-mdx-read-only] .tiptap :is(button[data-mdx-component-settings], [data-mdx-component-separator]) {
+        display: none;
     }
 
     .tiptap :is([data-mdx-component], [data-mdx-component-card]).ProseMirror-selectednode {
@@ -328,11 +344,7 @@ export const Surface = styled.div`
     }
 
     .tiptap [data-mdx-image-header] {
-        display: inline-flex;
         align-items: center;
-        border: 1px solid var(--mdx-border);
-        border-radius: 4px;
-        background: var(--mdx-surface);
     }
 
     .tiptap button[data-mdx-image-toggle] {
@@ -347,10 +359,6 @@ export const Surface = styled.div`
         border: 0;
         border-radius: 3px;
         background: transparent;
-    }
-
-    .tiptap [data-mdx-image-toggle]:is(:hover, :focus-visible) {
-        background: var(--mdx-active);
     }
 
     .tiptap [data-mdx-image-toggle]::after {
