@@ -5,7 +5,7 @@ const test = require('node:test');
 const ts = require('typescript');
 const { JSDOM } = require('jsdom');
 
-const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+const dom = new JSDOM('<!doctype html><html><head><style>img { display: block; }</style></head><body></body></html>', {
     url: 'http://localhost',
     pretendToBeVisual: true,
 });
@@ -640,9 +640,6 @@ test('visual component attributes can be opened and only their opening tag is ed
 
 test('JSX images reveal their static source only when expanded and keep MDX unchanged', async () => {
     const container = document.createElement('div');
-    const imageReset = document.createElement('style');
-    imageReset.textContent = 'img { display: block; }';
-    document.head.append(imageReset);
     document.body.append(container);
     const root = createRoot(container);
     const changes = [];
@@ -684,7 +681,6 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
     } finally {
         await act(async () => root.unmount());
         container.remove();
-        imageReset.remove();
     }
 });
 
