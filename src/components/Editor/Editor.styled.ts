@@ -171,6 +171,10 @@ export const KeysText = styled.details`
 export const KeysLabel = styled.summary`
     font-weight: 500;
     cursor: pointer;
+
+    [data-mdx-fullscreen] & {
+        padding: 2px 8px;
+    }
 `;
 
 export const Label = styled.label`
@@ -289,17 +293,22 @@ export const BigActionButton = styled(ActionButton)<{
         `}
 `;
 
-export const ErrorsButton = styled(BigActionButton)`
+export const ErrorsButton = styled(BigActionButton)<{ $warningOnly?: boolean }>`
     gap: 6px;
     padding-inline: 8px;
     font-variant-numeric: tabular-nums;
-    background: ${({ theme }) => theme.colors?.danger100 || '#fcecea'};
-    border-color: ${({ theme }) => theme.colors?.danger600 || '#d02b20'};
-    color: ${({ theme }) => theme.colors?.danger700 || '#b72b1a'};
+
+    background: ${({ theme, $warningOnly }) =>
+        $warningOnly ? theme.colors?.warning100 || '#fdf4dc' : theme.colors?.danger100 || '#fcecea'};
+    border-color: ${({ theme, $warningOnly }) =>
+        $warningOnly ? theme.colors?.warning600 || '#be5d01' : theme.colors?.danger600 || '#d02b20'};
+    color: ${({ theme, $warningOnly }) =>
+        $warningOnly ? theme.colors?.warning700 || '#8c5200' : theme.colors?.danger700 || '#b72b1a'};
 
     &:hover:not(:disabled) {
-        background: ${({ theme }) => theme.colors?.danger200 || '#f5c0b8'};
-        border-color: ${({ theme }) => theme.colors?.danger700 || '#b72b1a'};
+        background: ${({ theme, $warningOnly }) =>
+            $warningOnly ? theme.colors?.warning200 || '#fae7b9' : theme.colors?.danger200 || '#f5c0b8'};
+        border-color: currentColor;
     }
 `;
 

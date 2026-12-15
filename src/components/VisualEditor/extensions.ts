@@ -471,7 +471,10 @@ const parentOutlines = Extension.create({
 });
 
 export const visualExtensions: Extensions = [
-    StarterKit.configure({ code: false, link: { openOnClick: false, autolink: false, linkOnPaste: false } }),
+    StarterKit.configure({
+        code: false,
+        link: { openOnClick: false, autolink: false, linkOnPaste: false, HTMLAttributes: { target: null, rel: null } },
+    }),
     isolatedHardBreak,
     Code.extend({ excludes: '' }),
     source,

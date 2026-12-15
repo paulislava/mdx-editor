@@ -26,6 +26,8 @@ import { VisualEditor } from '../VisualEditor/VisualEditor';
 import { ActionTooltip } from './ActionTooltip';
 import { EditorDialog, EditorErrorDialog } from './EditorErrorDialog';
 import { ActionIcon } from './ActionIcon';
+import { LinkDialog } from './LinkDialog';
+import { createSourceLinkEdit, type LinkEdit } from './linkSource';
 import * as S from './Editor.styled';
 import { EditorProps, Fragment } from './Editor.types';
 
@@ -98,6 +100,8 @@ const EditorInner: FC<EditorProps> = ({
     );
     const [visualError, setVisualError] = useState<string | null>(null);
     const [errorsOpen, setErrorsOpen] = useState(false);
+    const [sourceLink, setSourceLink] = useState<{ source: string; edit: LinkEdit }>();
+    const [sourceLinkError, setSourceLinkError] = useState<string>();
     const [diagnostics, setDiagnostics] = useState<{
         value: typeof value;
         errors: Awaited<ReturnType<typeof getMdxErrors>>;
@@ -247,7 +251,7 @@ const EditorInner: FC<EditorProps> = ({
     );
     useEffect(() => {
         let active = true;
-        getMdxErrors(value ?? '', renderErrors).then(
+        getMdxErrors(value ?? '', renderErrors, true).then(
             (errors) => {
                 if (active) setDiagnostics({ value, errors });
             },
@@ -261,7 +265,8 @@ const EditorInner: FC<EditorProps> = ({
         };
     }, [value, renderErrors]);
     const currentErrors = diagnostics?.value === value ? diagnostics?.errors ?? [] : [];
-    const hasMdxErrors = currentErrors.length > 0;
+    const hasMdxErrors = currentErrors.some((diagnostic) => diagnostic.type !== 'warning');
+    const diagnosticsLabel = hasMdxErrors ? 'Ошибки MDX' : 'Предупреждения MDX';
 
     const [extraTags, nestedAttributes] = useMemo(() => {
         if (!components) {
@@ -528,42 +533,20 @@ const EditorInner: FC<EditorProps> = ({
 
     const onClickUnderline = useCallback(() => wrapSelection('<u>', '</u>'), [wrapSelection]);
 
-    const onClickLink = useCallback(() => {
-        if (!ref.current || isFixing || disabled) {
-            return;
-        }
+    const onClickLink = useCallback(async () => {
+        const view = ref.current?.view;
 
-        const beforeHrefFragment = '<a href="';
-        const afterHrefFragment = '" target="_blank">';
-        const suffix = '</a>';
+        if (!view || isFixing || disabled) return;
+        const source = view.state.doc.toString();
+        const { from, to } = view.state.selection.main;
 
-        const { view } = ref.current;
+        try {
+            const edit = await createSourceLinkEdit(source, from, to);
 
-        const firstSelectionPos = view.state.selection.main.from;
-        const lastSelectionPos = view.state.selection.main.to;
-
-        const isEmptySelection = firstSelectionPos === lastSelectionPos;
-
-        const selectedText = view.state.sliceDoc(firstSelectionPos, lastSelectionPos);
-
-        const prefix = `${beforeHrefFragment}${isEmptySelection ? 'link' : ''}${afterHrefFragment}`;
-
-        const newText = `${prefix}${selectedText}${suffix}`;
-
-        const transaction = view.state.replaceSelection(newText);
-
-        const cursor = view.state.selection.main.head;
-
-        if (transaction) {
-            view.dispatch(transaction);
-
-            const anchor = isEmptySelection ? cursor + prefix.length : firstSelectionPos + beforeHrefFragment.length;
-
-            view.dispatch({
-                selection: { anchor },
-            });
-
-            view.focus();
+            if (ref.current?.view !== view || view.state.doc.toString() !== source) return;
+            setSourceLink({ source, edit });
+        } catch (error) {
+            if (error instanceof Error) setSourceLinkError(error.message);
         }
     }, [ref, isFixing, disabled]);
 
@@ -572,7 +555,7 @@ const EditorInner: FC<EditorProps> = ({
     const fullscreenLabel = fullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим';
     const errorsDialog = {
         errors: currentErrors,
-        canFix: !!adapter && !isFixing && !disabled,
+        canFix: hasMdxErrors && !!adapter && !isFixing && !disabled,
         fixIcon: <ActionIcon name="fix" />,
         onFix: (error: (typeof currentErrors)[number]) => {
             setErrorsOpen(false);
@@ -723,12 +706,13 @@ const EditorInner: FC<EditorProps> = ({
                     role={visualModeEnabled ? 'group' : undefined}
                     aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
                 >
-                    {hasMdxErrors && (
-                        <ActionTooltip text={`Ошибки MDX (${currentErrors.length})`}>
+                    {currentErrors.length > 0 && (
+                        <ActionTooltip text={`${diagnosticsLabel} (${currentErrors.length})`}>
                             <S.ErrorsButton
                                 as="button"
                                 type="button"
-                                aria-label="Ошибки MDX"
+                                aria-label={diagnosticsLabel}
+                                $warningOnly={!hasMdxErrors}
                                 aria-haspopup="dialog"
                                 aria-expanded={errorsOpen}
                                 onClick={() => setErrorsOpen(true)}
@@ -838,6 +822,34 @@ const EditorInner: FC<EditorProps> = ({
                     </EditorDialog>
                 ))}
 
+            {sourceLink && (
+                <LinkDialog
+                    initial={sourceLink.edit.initial}
+                    controls={attributeControls}
+                    onClose={() => {
+                        setSourceLink(undefined);
+                        ref.current?.view?.focus();
+                    }}
+                    onApply={(attributes) => {
+                        const view = ref.current?.view;
+
+                        if (!view || disabled || isFixing || view.state.doc.toString() !== sourceLink.source) {
+                            throw new Error('Исходный MDX изменился. Откройте ссылку заново.');
+                        }
+                        const { from, to, replacement } = sourceLink.edit;
+                        view.dispatch({ changes: { from, to, insert: replacement(attributes) } });
+                        setSourceLink(undefined);
+                        view.focus();
+                    }}
+                />
+            )}
+            {sourceLinkError && (
+                <EditorErrorDialog
+                    title="Не удалось открыть ссылку"
+                    message={sourceLinkError}
+                    onClose={() => setSourceLinkError(undefined)}
+                />
+            )}
             {autoFixError && renderAutoFixError?.(autoFixError, dismissError)}
             {autoFixError && !renderAutoFixError && (
                 <EditorErrorDialog title="Не удалось автоисправить MDX" message={autoFixError} onClose={dismissError} />

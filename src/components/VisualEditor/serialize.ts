@@ -15,6 +15,9 @@ const marks = (node: JSONContent) =>
 const raw = (value: string): VisualMdxNode => ({ type: 'html', value });
 const inlineBlocks = new Set(['paragraph', 'heading', 'mdxInlineComponent', 'tableHeader', 'tableCell']);
 
+const jsxAttribute = (name: string, value: string) =>
+    ` ${name}="${value.replace(/[&"<>|\r\n]/g, (character) => `&#${character.charCodeAt(0)};`)}"`;
+
 function inlineGroups(nodes: JSONContent[]) {
     const groups: { id: number | undefined; nodes: JSONContent[] }[] = [];
     for (const node of nodes) {
@@ -96,7 +99,12 @@ export function serializeVisualDocument(
         const leaves: VisualMdxNode[] = [];
         function collect(node: VisualMdxNode) {
             if (node.type === 'text' || node.type === 'inlineCode') leaves.push(node);
-            else if (['strong', 'emphasis', 'delete', 'link'].includes(node.type)) node.children?.forEach(collect);
+            else if (
+                ['strong', 'emphasis', 'delete', 'link'].includes(node.type) ||
+                (node.type === 'mdxJsxTextElement' && node.name === 'a')
+            ) {
+                node.children?.forEach(collect);
+            }
         }
         collect(ast);
 
@@ -221,7 +229,7 @@ export function serializeVisualDocument(
         return body ? [opening, body, closing].join(lineEnd + lineEnd) : opening + closing;
     }
 
-    function inlineAst(nodes: JSONContent[], inCell: boolean, depth = 0): VisualMdxNode[] {
+    function inlineAst(nodes: JSONContent[], inCell: boolean, depth = 0, inJsxLink = false): VisualMdxNode[] {
         const ast: VisualMdxNode[] = [];
         let index = 0;
         while (index < nodes.length) {
@@ -236,16 +244,25 @@ export function serializeVisualDocument(
                 if (mark.type === 'code') {
                     ast.push({ type: 'inlineCode', value: run.map((part) => part.text ?? '').join('') });
                 } else {
-                    const content = inlineAst(run, inCell, depth + 1);
+                    const jsxLink = mark.type === 'link' && (mark.attrs?.target != null || mark.attrs?.rel != null);
+                    const content = inlineAst(run, inCell, depth + 1, inJsxLink || jsxLink);
                     switch (mark.type) {
-                        case 'link':
-                            ast.push({
-                                type: 'link',
-                                url: mark.attrs?.href,
-                                title: mark.attrs?.title,
-                                children: content,
-                            });
+                        case 'link': {
+                            const { href, title, target, rel } = mark.attrs ?? {};
+
+                            if (jsxLink) {
+                                const attributes = [
+                                    jsxAttribute('href', href ?? ''),
+                                    title == null ? '' : jsxAttribute('title', title),
+                                    target == null ? '' : jsxAttribute('target', target),
+                                    rel == null ? '' : jsxAttribute('rel', rel),
+                                ].join('');
+                                ast.push(raw(`<a${attributes}>${inlineMarkdown(content, inCell)}</a>`));
+                            } else {
+                                ast.push({ type: 'link', url: href, title, children: content });
+                            }
                             break;
+                        }
                         case 'underline':
                             ast.push(raw(`<u>${inlineMarkdown(content, inCell)}</u>`));
                             break;
@@ -269,7 +286,12 @@ export function serializeVisualDocument(
                 index = end;
             } else {
                 switch (node.type) {
-                    case 'text':
+                    case 'text': {
+                        if (mode === 'jsx' && inJsxLink) {
+                            // GFM can turn entity-escaped URLs into links within the JSX anchor.
+                            ast.push(raw(`{${JSON.stringify(node.text).replace(/\|/g, '\\u007c')}}`));
+                            break;
+                        }
                         ast.push(
                             mode === 'jsx'
                                 ? raw(
@@ -281,6 +303,7 @@ export function serializeVisualDocument(
                                 : { type: 'text', value: node.text },
                         );
                         break;
+                    }
                     case 'hardBreak':
                         ast.push(raw('<br />'));
                         break;

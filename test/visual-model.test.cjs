@@ -194,8 +194,75 @@ test('код не поглощает выражения или компонен�
     assert.throws(() => session.serialize(doc), /исходном MDX/);
 });
 
+test('параметры ссылки сохраняются в MDX и доступны после повторного открытия', async () => {
+    const source = '[Ссылка **жирным**](/old "Исходный заголовок")';
+    const session = await open(source);
+    const doc = structuredClone(session.content);
+    const attributes = {
+        href: '/new?a=1&b="quoted"|tail',
+        title: 'Текст "в кавычках" & <ссылка>',
+        target: '_blank',
+        rel: 'nofollow noopener sponsored',
+    };
+    const links = (document) => nodes(document)
+        .flatMap((node) => node.marks ?? [])
+        .filter((mark) => mark.type === 'link');
+
+    links(doc).forEach((mark) => Object.assign(mark.attrs, attributes));
+    const saved = session.serialize(doc);
+    assert.match(saved, /^<a href=.* target="_blank" rel="nofollow noopener sponsored">.*<\/a>$/);
+    const reopened = await open(saved);
+    const reopenedLinks = links(reopened.content);
+    assert.equal(reopenedLinks.length, 2);
+    reopenedLinks.forEach(({ attrs: { href, title, target, rel } }) => {
+        assert.deepEqual({ href, title, target, rel }, attributes);
+    });
+    assert.equal(reopened.serialize(reopened.content), saved);
+
+    const edited = structuredClone(reopened.content);
+    links(edited).forEach((mark) => Object.assign(mark.attrs, {
+        href: '/plain', title: attributes.title, target: null, rel: null,
+    }));
+    const plain = reopened.serialize(edited);
+    assert.match(plain, /^\[Ссылка \*\*жирным\*\*\]\(\/plain /);
+    const plainLinks = links((await open(plain)).content);
+    assert.equal(plainLinks.length, 2);
+    plainLinks.forEach((mark) => {
+        assert.equal(mark.attrs.href, '/plain');
+        assert.equal(mark.attrs.title, attributes.title);
+    });
+});
+
+test('простая JSX-ссылка с rel проецируется в ссылку и сохраняет исходное написание', async () => {
+    const source = "До <a href='/doc?a=1&amp;b=2' rel='external nofollow'>ссылка</a> после.";
+    const session = await open(source);
+    const link = nodes(session.content).find((node) => node.text === 'ссылка');
+    const mark = link.marks.find(({ type }) => type === 'link');
+    assert.equal(mark?.attrs.href, '/doc?a=1&b=2');
+    assert.equal(mark.attrs.rel, 'external nofollow');
+    assert.equal(session.serialize(session.content), source);
+});
+
+test('новая ссылка с target сохраняет URL в качестве подписи и не ломает ячейку', async () => {
+    const source = '| Ссылки |\n| --- |\n| URL |';
+    const session = await open(source);
+    const doc = structuredClone(session.content);
+    const label = nodes(doc).find((node) => node.text === 'URL');
+    label.text = 'https://example.test';
+    label.marks.push({ type: 'link', attrs: { href: '/doc?a=1|2', target: '_blank' } });
+
+    const saved = session.serialize(doc);
+    const reopened = await open(saved);
+    const cell = nodes(reopened.content).find((node) => node.type === 'tableCell');
+    assert.equal(cell.content.length, 1);
+    assert.equal(cell.content[0].text, label.text);
+    const { href, target } = cell.content[0].marks.find(({ type }) => type === 'link').attrs;
+    assert.equal(href, '/doc?a=1|2');
+    assert.equal(target, '_blank');
+});
+
 test('новая Markdown-ссылка не вкладывается внутрь существующей JSX-ссылки', async () => {
-    const session = await open('<a href="/old" target="_blank">Ссылка</a>');
+    const session = await open('<a href="/old" className="custom" target="_blank">Ссылка</a>');
     const doc = structuredClone(session.content);
     nodes(doc).find((node) => node.type === 'text').marks.push({ type: 'link', attrs: { href: '/new' } });
     assert.throws(() => session.serialize(doc), /исходном MDX/);

@@ -107,6 +107,7 @@ export type AttributeSelectProps = {
 export type AttributeCheckboxProps = {
     id?: string;
     label: string;
+    describedBy?: string;
     checked: boolean;
     indeterminate?: boolean;
     disabled?: boolean;
@@ -115,6 +116,7 @@ export type AttributeCheckboxProps = {
 
 export type AttributeDialogProps = {
     title: string;
+    closeLabel?: string;
     children: ReactNode;
     onClose(): void;
 };
@@ -122,7 +124,7 @@ export type AttributeDialogProps = {
 export type AddAttributeProps = Omit<AttributeSelectProps, 'value'>;
 
 export type AttributeInputProps = Pick<AttributeSelectProps, 'id' | 'label' | 'value' | 'disabled' | 'onChange'> & {
-    type: 'text' | 'number';
+    type: 'text' | 'number' | 'url';
 };
 
 export type AttributeTooltipProps = { text: string; children: ReactElement };
@@ -130,6 +132,8 @@ export type AttributeTooltipProps = { text: string; children: ReactElement };
 export type AttributeApplyProps = { disabled: boolean; onClick(): void };
 
 export type AttributeDiscardProps = { onCancel(): void; onDiscard(): void };
+
+export type LinkActionsProps = { onClose(): void; onRemove?(): void };
 
 export type MdxErrorsDialogProps = {
     errors: MdxRenderError[];
@@ -141,6 +145,7 @@ export type MdxErrorsDialogProps = {
 };
 
 export type AttributeControls = {
+    linkActions?(props: LinkActionsProps): ReactNode;
     confirmDiscard?(props: AttributeDiscardProps): ReactNode;
     apply?(props: AttributeApplyProps): ReactNode;
     input?(props: AttributeInputProps): ReactNode;

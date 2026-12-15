@@ -18,7 +18,7 @@ require.extensions['.css'] = () => {};
 for (const ext of ['.ts', '.tsx']) {
     require.extensions[ext] = (module, filename) => {
         module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-            compilerOptions: { module: ts.ModuleKind.Node16, jsx: ts.JsxEmit.React, esModuleInterop: true },
+            compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.Node16, jsx: ts.JsxEmit.React, esModuleInterop: true },
         }).outputText, filename);
     };
 }
@@ -233,6 +233,9 @@ test('fullscreen keeps the same editor instance and puts its control after previ
         assert.equal(getComputedStyle(content).flexGrow, '1');
         assert.equal(getComputedStyle(content).maxHeight, 'none');
         assert.equal(getComputedStyle(surface.querySelector('details')).marginBottom, '0px');
+        const shortcuts = getComputedStyle(surface.querySelector('summary'));
+        assert.equal(shortcuts.paddingLeft, '8px');
+        assert.equal(shortcuts.paddingTop, '2px');
         assert.equal(container.querySelector('[data-mdx-visual-content]'), content);
         await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
         assert.equal(container.querySelector('[data-mdx-fullscreen]'), null);
@@ -291,6 +294,146 @@ test('the errors toolbar opens diagnostics and can fix one or all errors', async
         await act(async () => root.unmount());
         container.remove();
     }
+});
+
+test('the diagnostics counter is amber for warnings and red when an error is present', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '# Статья';
+    const origin = 'https://stories.example.test';
+    const warning = { message: 'Предупреждение', type: 'warning' };
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, previewUrl: origin + '/iframe.html', visualModeEnabled: true, onChange() {},
+        })));
+        const report = async (mdxDiagnostics) => {
+            const frame = document.querySelector('iframe[src="' + origin + '/iframe.html"]');
+            assert.ok(frame);
+            await act(async () => window.dispatchEvent(new window.MessageEvent('message', {
+                origin, source: frame.contentWindow, data: { mdxSource: source, mdxDiagnostics },
+            })));
+        };
+        await report([warning, { message: 'Подсказка', type: 'hint' }]);
+        for (let i = 0; i < 50 && !container.querySelector('[aria-label="Предупреждения MDX"]'); i++) {
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        }
+        const amber = container.querySelector('[aria-label="Предупреждения MDX"]');
+        assert.ok(amber);
+        assert.equal(amber.textContent.trim(), '1');
+        assert.equal(getComputedStyle(amber).color, 'rgb(140, 82, 0)');
+        await report([warning, { message: 'Ошибка', type: 'error' }]);
+        const red = container.querySelector('[aria-label="Ошибки MDX"]');
+        assert.equal(red.textContent.trim(), '2');
+        assert.equal(getComputedStyle(red).color, 'rgb(183, 43, 26)');
+        await report([]);
+        assert.equal(container.querySelector('[aria-label="Ошибки MDX"]'), null);
+        assert.equal(container.querySelector('[aria-label="Предупреждения MDX"]'), null);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the link dialog saves flags in MDX and restores them when reopening the link', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    function Field() {
+        const [value, setValue] = React.useState('До текст после.');
+        return React.createElement(Editor, {
+            name: 'MDX', value, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => { changes.push(target.value); setValue(target.value); },
+        });
+    }
+    try {
+        await act(async () => root.render(React.createElement(Field)));
+        const content = await waitForContent(container);
+        await act(async () => content.editor.commands.setTextSelection({ from: 4, to: 9 }));
+        const link = container.querySelector('button[aria-label="Ссылка"]');
+        await act(async () => link.click());
+        const dialog = document.querySelector('dialog[open]');
+        assert.ok(dialog);
+        const url = dialog.querySelector('[aria-label="Адрес ссылки"]');
+        const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+        await act(async () => {
+            setter.call(url, '/page');
+            url.dispatchEvent(new window.Event('input', { bubbles: true }));
+            dialog.querySelector('[aria-label="Открывать в новой вкладке"]').click();
+            dialog.querySelector('[aria-label="Внешняя ссылка"]').click();
+        });
+        assert.equal(dialog.querySelector('[role="tooltip"]').textContent, 'nofollow, noopener');
+        const checkbox = dialog.querySelector('[aria-label="Внешняя ссылка"]');
+        assert.equal(document.getElementById(checkbox.getAttribute('aria-describedby')).textContent, 'nofollow, noopener');
+        await act(async () => dialog.querySelector('button[type="submit"]').click());
+        assert.equal(changes.at(-1), 'До <a href="/page" target="_blank" rel="nofollow noopener">текст</a> после.');
+        assert.equal(document.querySelector('dialog[open]'), null);
+
+        await act(async () => content.editor.commands.setTextSelection(6));
+        await act(async () => link.click());
+        const reopened = document.querySelector('dialog[open]');
+        assert.equal(reopened.querySelector('[aria-label="Адрес ссылки"]').value, '/page');
+        assert.equal(reopened.querySelector('[aria-label="Открывать в новой вкладке"]').checked, true);
+        assert.equal(reopened.querySelector('[aria-label="Внешняя ссылка"]').checked, true);
+        await act(async () => reopened.querySelector('[aria-label="Внешняя ссылка"]').click());
+        await act(async () => reopened.querySelector('button[type="submit"]').click());
+        assert.equal(changes.at(-1), 'До <a href="/page" target="_blank" rel="noopener">текст</a> после.');
+        await act(async () => content.editor.commands.undo());
+        assert.equal(changes.at(-1), 'До <a href="/page" target="_blank" rel="nofollow noopener">текст</a> после.');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the source toolbar opens a dialog that edits an existing anchor and preserves other attributes', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const source = 'До <a className="badge" href="/old" target="_parent">текст</a> после.';
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, onChange: ({ target }) => changes.push(target.value),
+        })));
+        const view = require('@codemirror/view').EditorView.findFromDOM(container.querySelector('.cm-content'));
+        await act(async () => view.dispatch({ selection: { anchor: source.indexOf('текст') + 1 } }));
+        await act(async () => container.querySelector('button[aria-label="Ссылка"]').click());
+        const dialog = await waitForDialog();
+        const url = dialog.querySelector('[aria-label="Адрес ссылки"]');
+        assert.equal(url.value, '/old');
+        const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+        await act(async () => {
+            setter.call(url, '/updated');
+            url.dispatchEvent(new window.Event('input', { bubbles: true }));
+            dialog.querySelector('[aria-label="Внешняя ссылка"]').click();
+        });
+        await act(async () => dialog.querySelector('button[type="submit"]').click());
+        assert.equal(changes.at(-1), 'До <a className="badge" href="/updated" target="_parent" rel="nofollow noopener">текст</a> после.');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('source link editing keeps an autolink label literal and escapes pipes in table URLs', async () => {
+    const { createSourceLinkEdit } = require('../src/components/Editor/linkSource.ts');
+    const { parseVisualMdx } = await import('@paulislava/mdx-editor-frontend/visual-parser');
+    const source = 'До https://old.example после';
+    const cursor = source.indexOf('old') + 1;
+    const edit = await createSourceLinkEdit(source, cursor, cursor);
+    assert.equal(edit.initial.href, 'https://old.example');
+    const replacement = edit.replacement({ href: 'https://new.example', target: '_blank', rel: 'noopener' });
+    const paragraph = parseVisualMdx('До ' + replacement + ' после').children[0];
+    const anchor = paragraph.children.find((child) => child.name === 'a');
+    assert.equal(anchor.children[0].type, 'mdxTextExpression');
+    assert.equal(JSON.parse(anchor.children[0].value), 'https://old.example');
+
+    const cell = await createSourceLinkEdit('ключ', 0, 4);
+    const table = '| Ссылка |\n| --- |\n| ' + cell.replacement({ href: '/doc?q=1|2' }) + ' |';
+    const parsed = parseVisualMdx(table);
+    assert.equal(parsed.children[0].children[1].children[0].children[0].attributes[0].value, '/doc?q=1|2');
 });
 
 test('a manual switch formats source before opening the visual editor', async () => {

@@ -18,6 +18,8 @@ import type { EditorProps, Fragment, MdxComponents, MdxRenderError } from '../Ed
 import { CHILDREN_PROP } from '../../constants';
 import { componentAttributes, componentDescription } from '../../utils/componentManifest';
 import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
+import { LinkDialog } from '../Editor/LinkDialog';
+import { createSourceLinkEdit, type LinkAttributes, type LinkEdit } from '../Editor/linkSource';
 
 import { createVisualSession } from './model';
 import { visualExtensions } from './extensions';
@@ -93,20 +95,6 @@ function selectedCode({ doc, selection }: EditorState) {
         : doc.textBetween(selection.from, selection.to, '\n\n', (node) => (node.type.name === 'hardBreak' ? '\n' : ''));
 }
 
-function isAllowedLink(value: string) {
-    const hasControl = Array.from(value).some((char) => {
-        const code = char.charCodeAt(0);
-
-        return code < 32 || code === 127;
-    });
-
-    if (!value || /[\s\\]/.test(value) || hasControl) return false;
-
-    const protocol = /^([a-z][a-z0-9+.-]*):/i.exec(value)?.[1].toLowerCase();
-
-    return !protocol || ['http', 'https', 'mailto', 'tel'].includes(protocol);
-}
-
 function componentOpening(node: ProseMirrorNode) {
     if (node.type.name === 'mdxComponent' || node.type.name === 'mdxInlineComponent') {
         return node.attrs.opening as string;
@@ -157,14 +145,20 @@ function selectVisualNode(editor: TiptapEditor, dom: Element): boolean {
     return true;
 }
 
-function selectedComponent({ selection }: EditorState) {
+function selectedComponent({ selection }: EditorState, name?: string) {
     let node = selection instanceof NodeSelection ? selection.node : undefined;
+
+    if (name && node?.attrs.name !== name && node?.attrs.label !== name) node = undefined;
     let position = selection.from;
     let opening = node && componentOpening(node);
     for (let { depth } = selection.$from; !opening && depth > 0; depth -= 1) {
-        node = selection.$from.node(depth);
-        position = selection.$from.before(depth);
-        opening = componentOpening(node);
+        const ancestor = selection.$from.node(depth);
+
+        if (!name || ancestor.attrs.name === name) {
+            node = ancestor;
+            position = selection.$from.before(depth);
+            opening = componentOpening(node);
+        }
     }
     const sourceId = node?.attrs.sourceId;
 
@@ -177,7 +171,10 @@ function VisualToolbar({
     editor,
     readOnly,
     renderHeadingSelect,
+    attributeControls,
     openAttributes,
+    openJsxLink,
+    validateDocument,
     insertCode,
     hasComponents,
     pickerOpen,
@@ -186,15 +183,16 @@ function VisualToolbar({
     editor: TiptapEditor;
     readOnly: boolean;
     renderHeadingSelect?: EditorProps['renderHeadingSelect'];
+    attributeControls?: EditorProps['attributeControls'];
     openAttributes(): void;
+    openJsxLink(): void;
+    validateDocument(doc: JSONContent): void;
     insertCode(): void;
     hasComponents: boolean;
     pickerOpen: boolean;
     openPicker(): void;
 }) {
-    const [link, setLink] = useState<string | null>(null);
-    const [linkError, setLinkError] = useState(false);
-    const focusLinkInput = useCallback((input: HTMLInputElement | null) => input?.focus(), []);
+    const [link, setLink] = useState<LinkAttributes | null>(null);
     const state = useEditorState({
         editor,
         selector: ({ editor: current }) => ({
@@ -204,9 +202,7 @@ function VisualToolbar({
             underline: current.isActive('underline'),
             strike: current.isActive('strike'),
             link: current.isActive('link'),
-            jsxLink:
-                current.isActive('mdxInlineComponent', { name: 'a' }) ||
-                current.isActive('mdxComponent', { name: 'a' }),
+            jsxLink: Boolean(selectedComponent(current.state, 'a')),
             bulletList: current.isActive('bulletList'),
             orderedList: current.isActive('orderedList'),
             blockquote: current.isActive('blockquote'),
@@ -223,28 +219,43 @@ function VisualToolbar({
     });
 
     const startLink = useCallback(() => {
-        setLink(editor.getAttributes('link').href || '');
-        setLinkError(false);
-    }, [editor]);
+        if (state.jsxLink) openJsxLink();
+        else setLink({ href: '', ...editor.getAttributes('link') });
+    }, [editor, state.jsxLink, openJsxLink]);
 
-    const applyLink = () => {
-        if (readOnly || state.jsxLink) return;
-        const href = link?.trim() ?? '';
-
-        if (!isAllowedLink(href) || (editor.state.selection.empty && !state.link)) {
-            setLinkError(true);
-
-            return;
-        }
-        const selection = editor.chain().focus().extendMarkRange('link');
-        selection.setLink({ href }).run();
+    const closeLink = () => {
         setLink(null);
+        editor.commands.focus();
+    };
+
+    const applyLink = (attributes: LinkAttributes) => {
+        if (readOnly || state.jsxLink || state.codeBlock) throw new Error('Здесь нельзя вставить ссылку.');
+        const selection = editor.chain().focus();
+
+        if (editor.state.selection.empty && !state.link) {
+            selection.insertContent({
+                type: 'text',
+                text: attributes.href,
+                marks: [{ type: 'link', attrs: attributes }],
+            });
+        } else {
+            selection.extendMarkRange('link').setLink(attributes);
+        }
+        selection
+            .command(({ tr }) => {
+                validateDocument(tr.doc.toJSON());
+                closeHistory(tr);
+
+                return true;
+            })
+            .run();
+        closeLink();
     };
 
     useEffect(() => {
         const content = editor.view.dom;
         const handleKey = (event: KeyboardEvent) => {
-            if (!readOnly && !state.jsxLink && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+            if (!readOnly && !state.codeBlock && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
                 event.preventDefault();
                 startLink();
             }
@@ -253,7 +264,7 @@ function VisualToolbar({
         content.addEventListener('keydown', handleKey);
 
         return () => content.removeEventListener('keydown', handleKey);
-    }, [editor, readOnly, startLink, state.jsxLink]);
+    }, [editor, readOnly, startLink, state.codeBlock]);
 
     const setHeading = (value: number) => {
         if (readOnly) return;
@@ -351,20 +362,7 @@ function VisualToolbar({
                     editor.chain().focus().toggleUnderline().run(),
                 )}
                 {toggle('strike', 'Зачёркивание', state.strike, () => editor.chain().focus().toggleStrike().run())}
-                {state.jsxLink ? (
-                    <ActionTooltip text="Адрес ссылки в JSX редактируется в режиме кода">
-                        <button
-                            type="button"
-                            aria-label="Ссылка"
-                            disabled
-                            title="Адрес ссылки в JSX редактируется в режиме кода"
-                        >
-                            <ActionIcon name="link" />
-                        </button>
-                    </ActionTooltip>
-                ) : (
-                    toggle('link', 'Ссылка', state.link || link !== null, startLink)
-                )}
+                {toggle('link', 'Ссылка', state.link || state.jsxLink || link !== null, startLink, state.codeBlock)}
                 {toggle('bullets', 'Маркированный список', state.bulletList, () =>
                     editor.chain().focus().toggleBulletList().run(),
                 )}
@@ -454,72 +452,22 @@ function VisualToolbar({
                     </button>
                 </ActionTooltip>
             </S.Toolbar>
-            {link !== null && !readOnly && (
-                <S.LinkControls role="group" aria-label="Редактирование ссылки">
-                    <input
-                        ref={focusLinkInput}
-                        aria-label="Адрес ссылки"
-                        value={link}
-                        onChange={(event) => {
-                            setLink(event.target.value);
-                            setLinkError(false);
-                        }}
-                        onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
-                                event.preventDefault();
-                                applyLink();
-                            }
-
-                            if (event.key === 'Escape') {
-                                event.preventDefault();
-                                setLink(null);
-                                editor.commands.focus();
-                            }
-                        }}
-                    />
-                    <ActionTooltip text="Применить">
-                        <button
-                            aria-label="Применить"
-                            title="Применить"
-                            type="button"
-                            disabled={readOnly}
-                            onClick={applyLink}
-                        >
-                            <ActionIcon name="check" />
-                        </button>
-                    </ActionTooltip>
-                    {state.link && (
-                        <ActionTooltip text="Удалить ссылку">
-                            <button
-                                aria-label="Удалить ссылку"
-                                title="Удалить ссылку"
-                                type="button"
-                                disabled={readOnly}
-                                onClick={() => {
-                                    const selection = editor.chain().focus().extendMarkRange('link');
-                                    selection.unsetLink().run();
-                                    setLink(null);
-                                }}
-                            >
-                                <ActionIcon name="unlink" />
-                            </button>
-                        </ActionTooltip>
-                    )}
-                    <ActionTooltip text="Закрыть">
-                        <button
-                            aria-label="Закрыть"
-                            title="Закрыть"
-                            type="button"
-                            onClick={() => {
-                                setLink(null);
-                                editor.commands.focus();
-                            }}
-                        >
-                            <ActionIcon name="close" />
-                        </button>
-                    </ActionTooltip>
-                    {linkError && <span role="alert">Выделите текст и укажите допустимый адрес ссылки.</span>}
-                </S.LinkControls>
+            {link && !readOnly && (
+                <LinkDialog
+                    initial={link}
+                    controls={attributeControls}
+                    onClose={closeLink}
+                    onApply={applyLink}
+                    onRemove={
+                        state.link
+                            ? () => {
+                                  const chain = editor.chain().focus().extendMarkRange('link');
+                                  chain.unsetLink().run();
+                                  closeLink();
+                              }
+                            : undefined
+                    }
+                />
             )}
         </>
     );
@@ -570,6 +518,12 @@ function VisualDocument({
             Object.fromEntries(componentNames.map((name) => [name, componentDescription(components?.[name]) ?? name])),
         [componentNames, components],
     );
+    const [jsxLinkEdit, setJsxLinkEdit] = useState<{
+        source: string;
+        edit: LinkEdit;
+        position: number;
+        sourceId: number;
+    }>();
     const [attributeEdit, setAttributeEdit] = useState<{
         source: string;
         draft: AttributeDraft;
@@ -681,8 +635,8 @@ function VisualDocument({
     );
 
     useEffect(() => {
-        editor?.setEditable(!readOnly && !attributeEdit, false);
-    }, [editor, readOnly, attributeEdit]);
+        editor?.setEditable(!readOnly && !attributeEdit && !jsxLinkEdit, false);
+    }, [editor, readOnly, attributeEdit, jsxLinkEdit]);
 
     useEffect(() => {
         if (!editor || !componentNames.length) return undefined;
@@ -841,6 +795,7 @@ function VisualDocument({
 
     const closeAttributes = () => {
         setAttributeEdit(undefined);
+        setJsxLinkEdit(undefined);
         editor?.commands.focus();
     };
 
@@ -861,6 +816,54 @@ function VisualDocument({
         setAttributeEdit({ source, draft, position: component.position, sourceId: component.sourceId });
     };
 
+    const openJsxLink = async () => {
+        if (!editor?.isEditable || readOnly) return;
+        const component = selectedComponent(editor.state, 'a');
+
+        if (!component) return;
+        try {
+            const doc = editor.getJSON();
+            const anchor = session.attributeAnchor(component.sourceId, doc);
+
+            if (!anchor) throw new Error('Не удалось определить границы ссылки.');
+            const edit = await createSourceLinkEdit(anchor.source, anchor.offset, anchor.offset);
+
+            if (session.serialize(editor.getJSON()) !== anchor.source) return;
+
+            if (!edit.initial || edit.from !== anchor.offset) throw new Error('Не удалось прочитать атрибуты ссылки.');
+            setJsxLinkEdit({ edit, source: anchor.source, position: component.position, sourceId: component.sourceId });
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : 'Не удалось открыть ссылку.');
+        }
+    };
+
+    const applyOpening = (
+        reference: { source: string; position: number; sourceId: number },
+        source: string,
+        opening: string,
+    ) => {
+        const { position, sourceId } = reference;
+        const node = editor?.state.doc.nodeAt(position);
+
+        if (!editor || session.serialize(editor.getJSON()) !== reference.source || node?.attrs.sourceId !== sourceId) {
+            throw new Error('MDX изменился. Откройте настройки заново.');
+        }
+
+        if (source !== reference.source) {
+            const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
+            const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
+                ...node.attrs,
+                [field]: opening,
+                attributeCount: session.attributeCount(opening),
+                ...(node.attrs.label === 'img' && { imagePreview: session.imagePreview(opening) ?? null }),
+            });
+            session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
+            editor.view.dispatch(closeHistory(transaction));
+            onAttributeApplied?.(reference.source, source);
+        }
+        closeAttributes();
+    };
+
     const openComponentSettings = (component: Element | null | undefined) => {
         if (editor && component && selectVisualNode(editor, component)) {
             openAttributes().catch(() => setError('Не удалось открыть атрибуты компонента.'));
@@ -872,9 +875,12 @@ function VisualDocument({
             {editor && (
                 <VisualToolbar
                     editor={editor}
-                    readOnly={readOnly || Boolean(attributeEdit)}
+                    readOnly={readOnly || Boolean(attributeEdit || jsxLinkEdit)}
                     renderHeadingSelect={renderHeadingSelect}
+                    attributeControls={attributeControls}
                     openAttributes={openAttributes}
+                    openJsxLink={openJsxLink}
+                    validateDocument={session.serialize}
                     insertCode={insertCode}
                     hasComponents={componentNames.length > 0}
                     pickerOpen={pickerOpen}
@@ -901,32 +907,22 @@ function VisualDocument({
                     attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name])}
                     componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
                     onClose={closeAttributes}
-                    onApply={async (source, opening) => {
-                        const { position, sourceId } = attributeEdit;
-                        const node = editor.state.doc.nodeAt(position);
-
-                        if (
-                            session.serialize(editor.getJSON()) !== attributeEdit.source ||
-                            node?.attrs.sourceId !== sourceId
-                        ) {
-                            throw new Error('MDX изменился. Откройте атрибуты заново.');
-                        }
-
-                        if (source !== attributeEdit.source) {
-                            const field = typeof node.attrs.opening === 'string' ? 'opening' : 'raw';
-                            const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
-                                ...node.attrs,
-                                [field]: opening,
-                                attributeCount: session.attributeCount(opening),
-                                ...(node.attrs.label === 'img' && {
-                                    imagePreview: session.imagePreview(opening) ?? null,
-                                }),
-                            });
-                            session.acceptAttributeEdit(sourceId, opening, transaction.doc.toJSON(), source);
-                            editor.view.dispatch(closeHistory(transaction));
-                            onAttributeApplied?.(attributeEdit.source, source);
-                        }
-                        closeAttributes();
+                    onApply={async (source, opening) => applyOpening(attributeEdit, source, opening)}
+                />
+            )}
+            {jsxLinkEdit && !readOnly && (
+                <LinkDialog
+                    initial={jsxLinkEdit.edit.initial}
+                    controls={attributeControls}
+                    onClose={closeAttributes}
+                    onApply={(attributes) => {
+                        const { edit, source } = jsxLinkEdit;
+                        const opening = edit.replacement(attributes);
+                        applyOpening(
+                            jsxLinkEdit,
+                            source.slice(0, edit.from) + opening + source.slice(edit.to),
+                            opening,
+                        );
                     }}
                 />
             )}

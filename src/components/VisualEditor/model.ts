@@ -158,6 +158,49 @@ const inlineMarks: Record<string, string> = {
 const jsxMarks: Record<string, string> = { u: 'underline', strong: 'bold', em: 'italic', del: 'strike' };
 const schema = getSchema(visualExtensions);
 
+function containsLink(node: VisualMdxNode): boolean {
+    return (
+        node.name === 'a' ||
+        node.type === 'link' ||
+        node.type === 'linkReference' ||
+        Boolean(node.children?.some(containsLink))
+    );
+}
+
+function staticLinkMark(node: VisualMdxNode): Mark | undefined {
+    if (node.name !== 'a' || !node.children?.length || node.children.some(containsLink)) return undefined;
+
+    const attrs: Record<string, string | null> = { href: null, title: null, target: null, rel: null };
+    const attributes = node.attributes as Array<{ type: string; name: string; value: unknown }> | undefined;
+    for (const { type, name, value } of attributes ?? []) {
+        if (
+            type !== 'mdxJsxAttribute' ||
+            !Object.prototype.hasOwnProperty.call(attrs, name) ||
+            attrs[name] !== null ||
+            typeof value !== 'string' ||
+            (name === 'target' && value !== '_blank')
+        ) {
+            return undefined;
+        }
+        attrs[name] = value;
+    }
+
+    return attrs.href ? { type: 'link', attrs } : undefined;
+}
+
+function staticLinkText(node: VisualMdxNode): string | undefined {
+    const value = node.value?.trim();
+
+    if (!value?.startsWith('"')) return undefined;
+    try {
+        const text: unknown = JSON.parse(value);
+
+        return typeof text === 'string' && text ? text : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
     const { source, blocks, spans, components } = context;
     const fragmentTitles = new Map<string, Set<string>>();
@@ -185,7 +228,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
 
         if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
 
-        if (insideAnchor && node.type === 'link') nestedLinks.add(node);
+        if (insideAnchor && (node.type === 'link' || node.name === 'a')) nestedLinks.add(node);
         node.children?.forEach((child) => prepare(child, insideAnchor || node.name === 'a'));
     }
     prepare(root);
@@ -316,7 +359,13 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 return marked(image(ast) ?? opaque(ast, true, raw(ast)));
             case 'mdxHeadingAnnotation':
                 return marked({ type: 'mdxHeadingAnnotation', attrs: { raw: raw(ast) } });
-            case 'mdxJsxTextElement':
+            case 'mdxJsxTextElement': {
+                const link = !nestedLinks.has(ast) && staticLinkMark(ast);
+
+                if (link) {
+                    return ast.children.flatMap((child) => inline(child, addMark(marks, link)));
+                }
+
                 if (jsxMarks[ast.name] && !ast.attributes?.length) {
                     return (ast.children ?? []).flatMap((child) =>
                         inline(child, addMark(marks, { type: jsxMarks[ast.name] })),
@@ -328,10 +377,18 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                 }
 
                 return marked(component(ast, true));
-            case 'mdxTextExpression':
+            }
+            case 'mdxTextExpression': {
+                if (marks.some((mark) => mark.type === 'link')) {
+                    const text = staticLinkText(ast);
+
+                    if (text) return marked({ type: 'text', text });
+                }
+
                 return marked(
                     opaque(ast, true, ast.value?.trim().startsWith('/*') ? 'Комментарий MDX' : 'Выражение MDX'),
                 );
+            }
             case 'mdxLegacyHtmlComment':
                 return marked(opaque(ast, true, 'Комментарий HTML'));
             case 'linkReference':
@@ -466,8 +523,15 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                         }),
                     ),
                 );
-            case 'mdxJsxFlowElement':
+            case 'mdxJsxFlowElement': {
+                const link = staticLinkMark(ast);
+                const label = ast.children?.[0];
+                const text = ast.children?.length === 1 && label?.type === 'mdxFlowExpression' && staticLinkText(label);
+
+                if (link && text) return rememberBlock('paragraph', undefined, [{ type: 'text', text, marks: [link] }]);
+
                 return component(ast, false);
+            }
             case 'mdxFlowExpression': {
                 const { start, end } = range(ast);
                 const fragmentId = standaloneFragmentReference(source, start, end)?.id;
@@ -559,15 +623,17 @@ function protectedStructure(
 }
 
 function checkFormatting(node: JSONContent, inJsxLink = false, inHeading = false) {
+    const jsxLink = node.attrs?.name === 'a' && (node.type === 'mdxComponent' || node.type === 'mdxInlineComponent');
+
     if (
         node.marks?.some(
-            (mark) => (mark.type === 'link' && inJsxLink) || (mark.type === 'code' && node.type !== 'text'),
+            (mark) =>
+                (mark.type === 'link' && (inJsxLink || jsxLink)) || (mark.type === 'code' && node.type !== 'text'),
         ) ||
         (node.type === 'mdxHeadingAnnotation' && !inHeading)
     ) {
         throw new Error('Этот элемент можно изменить в исходном MDX');
     }
-    const jsxLink = node.attrs?.name === 'a' && (node.type === 'mdxComponent' || node.type === 'mdxInlineComponent');
     (node.content ?? []).forEach((child) => checkFormatting(child, inJsxLink || jsxLink, node.type === 'heading'));
 }
 
@@ -583,7 +649,15 @@ function semanticDocument(node: JSONContent): JSONContent {
         ?.filter((mark) => mark.type !== 'mdxSource')
         .map((mark) =>
             mark.type === 'link'
-                ? { type: 'link', attrs: { href: mark.attrs?.href, title: mark.attrs?.title ?? null } }
+                ? {
+                      type: 'link',
+                      attrs: {
+                          href: mark.attrs?.href,
+                          title: mark.attrs?.title ?? null,
+                          target: mark.attrs?.target ?? null,
+                          rel: mark.attrs?.rel ?? null,
+                      },
+                  }
                 : mark,
         );
     const content: JSONContent[] = [];

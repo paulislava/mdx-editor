@@ -39,12 +39,18 @@ async function getSyntaxError(content: string): Promise<MdxRenderError | undefin
     }
 }
 
-export async function getMdxErrors(content: string, renderErrors: MdxRenderError[]): Promise<MdxRenderError[]> {
+export async function getMdxErrors(
+    content: string,
+    renderErrors: MdxRenderError[],
+    includeWarnings = false,
+): Promise<MdxRenderError[]> {
     const syntax = await getSyntaxError(content);
+    const includesType = (type?: MdxRenderError['type']) =>
+        !type || type === 'error' || (includeWarnings && type === 'warning');
     const editorErrors: MdxRenderError[] = getHtmlHintMessages(content)
-        .filter(({ type }) => type === 'error')
-        .map(({ message, line, col }) => ({ message, line, column: col }));
-    const previewErrors = renderErrors.filter((error) => error && (!error.type || error.type === 'error'));
+        .filter(({ type }) => includesType(type))
+        .map(({ message, line, col, type }) => ({ message, line, column: col, type }));
+    const previewErrors = renderErrors.filter((error) => error && includesType(error.type));
     const unique = new Map<string, MdxRenderError>();
     // Strapi принимает до 20 диагностик, по 2000 символов на сообщение.
     // При длинном списке оставляем место для обоих источников.
@@ -68,7 +74,13 @@ export async function getMdxErrors(content: string, renderErrors: MdxRenderError
             line: line && Number.isSafeInteger(line) && line > 0 ? line : undefined,
             column: column && Number.isSafeInteger(column) && column > 0 ? column : undefined,
         };
-        unique.set(JSON.stringify(diagnostic), diagnostic);
+        const key = JSON.stringify(diagnostic);
+
+        if (error.type === 'warning') {
+            if (!unique.has(key)) unique.set(key, { ...diagnostic, type: 'warning' });
+        } else {
+            unique.set(key, diagnostic);
+        }
     });
 
     return Array.from(unique.values());
