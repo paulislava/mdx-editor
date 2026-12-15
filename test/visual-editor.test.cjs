@@ -2821,3 +2821,151 @@ test('add component stays mounted and disables insertion during a catalogue swit
         container.remove();
     }
 });
+
+test('an inline JSX link keeps compact controls inside a rendered JSX heading', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '<h4 color="green">Откройте <a href="/docs" target="_blank" className="example">инструкцию</a></h4>',
+            visualModeEnabled: true,
+            defaultVisualMode: true,
+            onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const heading = content.querySelector('[role="heading"][aria-level="4"]');
+        assert.ok(heading);
+        const link = heading.querySelector('[data-mdx-inline-link]');
+        assert.ok(link);
+        const settings = link.querySelector('button[data-mdx-component-settings]');
+        assert.equal(settings.textContent, '3');
+        const text = link.querySelector('[data-mdx-component-content]');
+        assert.equal(text.textContent, 'инструкцию');
+        assert.equal(getComputedStyle(text).textDecoration, 'underline');
+        assert.equal(getComputedStyle(link).paddingTop, '0px');
+        assert.equal(getComputedStyle(settings).minHeight, '18px');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('partial heading and paragraph changes preserve an adjacent inline JSX link and its original bytes', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const link = '<a href="/docs" className="example">ссылка</a>';
+    const source = `До ${link} после обычный текст`;
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const { editor } = content;
+        const selectText = async (text, selected) => {
+            let from;
+            editor.state.doc.descendants((node, pos) => {
+                if (node.text?.includes(text)) from = pos + node.text.indexOf(selected);
+            });
+            await act(async () => editor.commands.setTextSelection({ from, to: from + selected.length }));
+        };
+        const useStyle = async (value) => {
+            const select = container.querySelector('select[aria-label="Стиль текста"]');
+            await act(async () => {
+                select.value = value;
+                select.dispatchEvent(new window.Event('change', { bubbles: true }));
+            });
+        };
+        await selectText(' после обычный текст', 'обычный текст');
+        await useStyle('1');
+        assert.equal(content.querySelector('h1')?.textContent, 'обычный текст');
+        assert.equal(content.querySelector('p [data-mdx-component-content]')?.textContent, 'ссылка');
+        assert.ok(changes.at(-1).includes(link));
+        await selectText('обычный текст', 'текст');
+        await useStyle('0');
+        assert.equal(content.querySelector('h1')?.textContent.trim(), 'обычный');
+        assert.ok([...content.querySelectorAll(':scope > p')].some(paragraph => paragraph.textContent === 'текст'));
+        assert.ok(changes.at(-1).includes(link));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('heading and paragraph apply inside a multiline JSX link without restyling the surrounding paragraph', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = 'До <a href="/doc" className="example">ссылка<br />test</a> после.';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const { editor } = content;
+        let from;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === 'test') from = pos;
+        });
+        assert.ok(from);
+        await act(async () => editor.commands.setTextSelection({ from, to: from + 4 }));
+        const useStyle = async (value) => {
+            const select = container.querySelector('select[aria-label="Стиль текста"]');
+            await act(async () => {
+                select.value = value;
+                select.dispatchEvent(new window.Event('change', { bubbles: true }));
+            });
+        };
+        await useStyle('1');
+        assert.ok(content.querySelector('p'));
+        assert.equal(content.querySelector('h1'), null);
+        assert.equal(content.querySelector('[data-mdx-inline-link] [role="heading"][aria-level="1"]')?.textContent, 'test');
+        assert.match(changes.at(-1), /<a href="\/doc" className="example">ссылка<br \/>/);
+        assert.match(changes.at(-1), /<\/span><\/a> после\.$/);
+        await useStyle('0');
+        assert.equal(content.querySelector('[data-mdx-inline-link] [role="heading"]'), null);
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('ArrowLeft exits an inline JSX card at its exact boundary without skipping previous text', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX',
+            value: '<h4 color="green">Для работы<a href="/docs" className="test">откройте инструкцию</a></h4>',
+            visualModeEnabled: true,
+            defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const { editor } = content;
+        let cardStart;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.attrs.name === 'a') cardStart = pos;
+        });
+        assert.ok(cardStart);
+        await act(async () => editor.commands.setTextSelection(cardStart + 1));
+        await act(async () => content.dispatchEvent(new window.KeyboardEvent('keydown', {
+            key: 'ArrowLeft', bubbles: true, cancelable: true,
+        })));
+        assert.equal(editor.state.selection.from, cardStart);
+        assert.match(editor.state.selection.$from.nodeBefore.text, /ы$/);
+        assert.deepEqual(changes, []);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

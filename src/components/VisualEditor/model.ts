@@ -419,6 +419,18 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
             case 'mdxHeadingAnnotation':
                 return marked({ type: 'mdxHeadingAnnotation', attrs: { raw: raw(ast) } });
             case 'mdxJsxTextElement': {
+                if (ast.name === 'span') {
+                    const level = ast.attributes?.find((attr) => attr.name === 'data-mdx-inline-heading')?.value;
+
+                    if (typeof level === 'string' && /^[1-6]$/.test(level)) {
+                        return (ast.children ?? []).flatMap((child) =>
+                            inline(
+                                child,
+                                addMark(marks, { type: 'mdxInlineHeading', attrs: { level: Number(level) } }),
+                            ),
+                        );
+                    }
+                }
                 const link = !nestedLinks.has(ast) && staticLinkMark(ast);
 
                 if (link) {

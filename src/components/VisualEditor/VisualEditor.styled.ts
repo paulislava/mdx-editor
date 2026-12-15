@@ -176,7 +176,8 @@ export const Surface = styled.div`
         white-space: pre-wrap;
     }
 
-    .tiptap a {
+    .tiptap a,
+    .tiptap [data-mdx-jsx-link] > [data-mdx-component-content] {
         color: var(--mdx-accent);
         text-decoration: underline;
     }
@@ -357,12 +358,6 @@ export const Surface = styled.div`
         background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
     }
 
-    .tiptap[contenteditable='true'] button[data-mdx-component-settings]:is(:hover, :focus-visible):not(:disabled) {
-        outline: none;
-        color: var(--mdx-color);
-        background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
-    }
-
     .tiptap [data-mdx-component-separator] {
         align-self: center;
         padding-inline: 2px 4px;
@@ -382,6 +377,31 @@ export const Surface = styled.div`
     .tiptap :is(button[data-mdx-component-label], button[data-mdx-image-toggle]):hover:not(:disabled) {
         outline: none;
         background: transparent;
+    }
+
+    .tiptap [data-mdx-component][data-mdx-inline-link]:not([data-mdx-multiline]) {
+        padding: 0 3px;
+        vertical-align: baseline;
+    }
+
+    .tiptap [data-mdx-inline-link] > [data-mdx-component-header] {
+        vertical-align: baseline;
+        font: 1.2rem/1.2 monospace;
+    }
+
+    .tiptap [data-mdx-inline-link] > [data-mdx-component-header] > button[data-mdx-component-label],
+    .tiptap [data-mdx-inline-link] > [data-mdx-component-header] > button[data-mdx-component-settings] {
+        min-width: 18px;
+        min-height: 18px;
+        margin-inline-end: 0;
+        padding: 0 3px;
+        font: inherit;
+    }
+
+    .tiptap[contenteditable='true'] button[data-mdx-component-settings]:is(:hover, :focus-visible):not(:disabled) {
+        outline: none;
+        color: var(--mdx-color);
+        background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
     }
 
     .tiptap :is([data-mdx-component], [data-mdx-component-card]).ProseMirror-selectednode {

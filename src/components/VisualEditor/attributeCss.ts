@@ -32,10 +32,30 @@ function styleObject(field: AttributeField | undefined) {
     return value && !Array.isArray(value) ? value : undefined;
 }
 
+function restoreCssIndentation(field: AttributeField, value: string): string {
+    const raw = rawAttributeValue(field).trim();
+
+    if (!/^["']/.test(raw)) return value;
+    const sourceLines = raw.slice(1, -1).split(/\r\n|\r|\n/);
+    const valueLines = value.split(/\r\n|\r|\n/);
+
+    if (sourceLines.length < 2 || sourceLines.length !== valueLines.length) return value;
+    const indentation = sourceLines.map((line) => /^[ \t]*/.exec(line)?.[0] ?? '');
+    const baseline = Math.min(
+        ...sourceLines.slice(1).flatMap((line, index) => (line.trim() ? [indentation[index + 1].length] : [])),
+    );
+
+    // MDX trims the start of every continued line of a quoted attribute.
+    return valueLines
+        .map((line, index) => (index && sourceLines[index].trim() ? indentation[index].slice(baseline) + line : line))
+        .join('\n')
+        .trim();
+}
+
 export function readCssAttribute(field: AttributeField): { text: string; supported: boolean } {
     if (!field.present) return { text: '', supported: true };
 
-    if (typeof field.value === 'string') return { text: field.value, supported: true };
+    if (typeof field.value === 'string') return { text: restoreCssIndentation(field, field.value), supported: true };
     const object = styleObject(field);
 
     if (object && Object.values(object).every((value) => typeof value === 'string' || typeof value === 'number')) {

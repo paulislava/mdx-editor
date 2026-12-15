@@ -63,6 +63,23 @@ const sourceSpan = Mark.create({
     renderHTML: () => ['span', 0],
 });
 
+export const inlineHeadingFontSizes = ['2em', '1.65em', '1.4em', '1.25em', '1.1em', '1em'];
+
+const inlineHeading = Mark.create({
+    name: 'mdxInlineHeading',
+    addAttributes: () => ({ level: { default: 1, rendered: false } }),
+    renderHTML: ({ mark }) => [
+        'span',
+        {
+            role: 'heading',
+            'aria-level': mark.attrs.level,
+            'data-mdx-inline-heading': mark.attrs.level,
+            style: `font-size:${inlineHeadingFontSizes[mark.attrs.level - 1]};font-weight:bold`,
+        },
+        0,
+    ],
+});
+
 function hiddenLabelComments(doc: ProseMirrorNode) {
     const decorations: Decoration[] = [];
     visitComponentCommentLabels(doc, (_node, _position, comment) => {
@@ -237,6 +254,8 @@ function component(inline: boolean) {
                     if (card) dom.dataset.mdxComponentCard = '';
                     else delete dom.dataset.mdxComponentCard;
                     dom.toggleAttribute('data-mdx-leaf-card', leaf);
+                    dom.toggleAttribute('data-mdx-inline-link', inline && name === 'a');
+                    dom.toggleAttribute('data-mdx-jsx-link', name === 'a');
                     dom.toggleAttribute('data-mdx-collapsed', !card && !expanded);
 
                     if (inline) {
@@ -352,6 +371,8 @@ function component(inline: boolean) {
                                         'data-mdx-multiline',
                                         'data-mdx-component-card',
                                         'data-mdx-leaf-card',
+                                        'data-mdx-inline-link',
+                                        'data-mdx-jsx-link',
                                     ].includes(mutation.attributeName ?? '')))),
                 };
             };
@@ -636,6 +657,7 @@ export const visualExtensions: Extensions = [
     Code.extend({ excludes: '' }),
     source,
     sourceSpan,
+    inlineHeading,
     componentCommentLabels,
     parentOutlines,
     headingAnnotation,

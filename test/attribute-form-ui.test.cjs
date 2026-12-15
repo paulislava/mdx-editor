@@ -950,3 +950,20 @@ test('CSS field offers property and value completions in JSX style and Responsiv
         }
     }
 });
+
+test('reopening a formatted ResponsiveStyle attribute keeps CSS block indentation', async () => {
+    const source = '<ResponsiveStyle\n  S=".probe {\n  color: black;\n}"\n/>';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+        })));
+        assert.equal(editorText(container.querySelector('[aria-label="CSS: S"]')), '.probe {\n  color: black;\n}');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});

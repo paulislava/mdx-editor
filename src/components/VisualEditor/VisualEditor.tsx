@@ -304,25 +304,45 @@ function selectedJsxHeading({ selection }: EditorState) {
     return undefined;
 }
 
-function setSelectedComponentTextStyle(editor: TiptapEditor, level: HeadingLevel | undefined) {
+function setSelectedTextStyle(editor: TiptapEditor, level: HeadingLevel | undefined) {
     const { state } = editor;
     const { selection, schema } = state;
     const { $from, $to } = selection;
     const block = $from.parent;
 
-    if (
-        !(selection instanceof TextSelection) ||
-        !$from.sameParent($to) ||
-        $from.depth < 2 ||
-        $from.node(-1).type !== schema.nodes.mdxComponent ||
-        (block.type !== schema.nodes.paragraph && block.type !== schema.nodes.heading)
-    ) {
-        return false;
+    if (!(selection instanceof TextSelection) || !$from.sameParent($to)) return false;
+
+    if (block.type === schema.nodes.mdxInlineComponent) {
+        const { mdxInlineHeading } = schema.marks;
+        let { from, to } = selection;
+
+        if (selection.empty) {
+            from = $from.start();
+            to = $from.end();
+            block.forEach((node, offset) => {
+                if (node.type !== schema.nodes.hardBreak) return;
+                const at = $from.start() + offset;
+
+                if (at < selection.from) from = at + 1;
+                else if (at < to) to = at;
+            });
+        }
+        const transaction = state.tr.removeMark(from, to, mdxInlineHeading);
+
+        if (level) transaction.addMark(from, to, mdxInlineHeading.create({ level }));
+        editor.view.dispatch(closeHistory(transaction.setMeta('skipTrailingNode', true).scrollIntoView()));
+        editor.commands.focus();
+
+        return true;
     }
+
+    if (block.type !== schema.nodes.paragraph && block.type !== schema.nodes.heading) return false;
+
+    if (selection.empty && ($from.depth < 2 || $from.node(-1).type !== schema.nodes.mdxComponent)) return false;
 
     const type = level ? schema.nodes.heading : schema.nodes.paragraph;
 
-    if ((type === block.type && (!level || block.attrs.level === level)) || includesMdxContent(state, false, false)) {
+    if (type === block.type && (!level || block.attrs.level === level)) {
         return true;
     }
 
@@ -334,7 +354,11 @@ function setSelectedComponentTextStyle(editor: TiptapEditor, level: HeadingLevel
     const selected = type.create(level ? { level } : null, block.content.cut(start, end));
     const after = afterContent.size ? block.type.create({ ...block.attrs, sourceId: null }, afterContent) : null;
     const position = $from.before();
-    const blocks = [before, selected, after].filter(Boolean);
+    const blocks = ProseMirrorFragment.fromArray([before, selected, after].filter(Boolean));
+    const parent = $from.node(-1);
+    const index = $from.index(-1);
+
+    if (!parent.canReplace(index, index + 1, blocks)) return true;
     const transaction = state.tr.replaceWith(position, position + block.nodeSize, blocks);
     const from = position + (before?.nodeSize ?? 0) + 1;
     const selectionStart = selection.empty ? from + $from.parentOffset : from;
@@ -343,7 +367,7 @@ function setSelectedComponentTextStyle(editor: TiptapEditor, level: HeadingLevel
         selection.anchor <= selection.head ? [selectionStart, selectionEnd] : [selectionEnd, selectionStart];
 
     transaction.setSelection(TextSelection.create(transaction.doc, anchor, head));
-    editor.view.dispatch(transaction.scrollIntoView());
+    editor.view.dispatch(closeHistory(transaction.setMeta('skipTrailingNode', true).scrollIntoView()));
     editor.commands.focus();
 
     return true;
@@ -382,6 +406,7 @@ function VisualToolbar({
         selector: ({ editor: current }) => ({
             heading: headings.find((level) => current.isActive('heading', { level })) ?? 0,
             jsxHeading: selectedJsxHeading(current.state),
+            textHeading: headings.find((level) => current.isActive('mdxInlineHeading', { level })),
             bold: current.isActive('bold'),
             italic: current.isActive('italic'),
             underline: current.isActive('underline'),
@@ -452,13 +477,13 @@ function VisualToolbar({
         return () => content.removeEventListener('keydown', handleKey);
     }, [editor, readOnly, startLink, state.codeBlock]);
 
-    const headingValue = state.jsxHeading ?? state.heading;
+    const headingValue = state.jsxHeading ?? state.textHeading ?? state.heading;
     const headingDisabled = readOnly || state.jsxHeading !== undefined;
     const setHeading = (value: number) => {
         if (headingDisabled) return;
         const level = headings.find((heading) => heading === value);
 
-        if ((level || value === 0) && setSelectedComponentTextStyle(editor, level)) return;
+        if ((level || value === 0) && setSelectedTextStyle(editor, level)) return;
 
         if (level) editor.chain().focus().setHeading({ level }).run();
         else if (value === 0) editor.chain().focus().setParagraph().run();
@@ -878,6 +903,22 @@ function VisualDocument({
                                 TextSelection.create(transaction.doc, $from.pos + (event.shiftKey ? 2 : 1)),
                             );
                             view.dispatch(closeHistory(transaction).scrollIntoView());
+
+                            return true;
+                        }
+                    }
+
+                    if (!event.shiftKey && selection instanceof TextSelection && selection.empty) {
+                        const { $head } = selection;
+                        const { parentOffset, parent } = $head;
+                        const before = event.key === 'ArrowLeft' && parentOffset === 0;
+                        const after = event.key === 'ArrowRight' && parentOffset === parent.content.size;
+
+                        if ((before || after) && parent.type.name === 'mdxInlineComponent') {
+                            const position = before ? $head.before() : $head.after();
+                            view.dispatch(
+                                view.state.tr.setSelection(TextSelection.create(doc, position)).scrollIntoView(),
+                            );
 
                             return true;
                         }

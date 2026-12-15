@@ -4,6 +4,7 @@ import type { JSONContent } from '@tiptap/core';
 
 import type { SourceRange, SourceBlock, VisualMdxNode, VisualSource } from './model';
 import { mdxCommentBody, supportsInlineCard } from './componentLabels';
+import { inlineHeadingFontSizes } from './extensions';
 
 const children = (node: JSONContent) => node.content ?? [];
 const sourceRange = (node: VisualMdxNode) => ({ start: node.position.start.offset, end: node.position.end.offset });
@@ -337,6 +338,21 @@ export function serializeVisualDocument(
                             } else {
                                 ast.push({ type: 'link', url: href, title, children: content });
                             }
+                            break;
+                        }
+                        case 'mdxInlineHeading': {
+                            const level = mark.attrs?.level;
+                            const size = inlineHeadingFontSizes[level - 1];
+
+                            if (!size) throw new Error('Некорректный уровень заголовка');
+                            ast.push(
+                                raw(
+                                    `<span role="heading" aria-level={${level}} data-mdx-inline-heading="${level}" style={{ fontSize: "${size}", fontWeight: "bold" }}>${inlineMarkdown(
+                                        content,
+                                        inCell,
+                                    )}</span>`,
+                                ),
+                            );
                             break;
                         }
                         case 'underline':
