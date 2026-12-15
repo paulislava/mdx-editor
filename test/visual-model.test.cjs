@@ -103,6 +103,52 @@ test('изменение вложенного текста не меняет а�
     assert.equal(session.serialize(doc), input.replace('старое', 'новое'));
 });
 
+test('обычный MDX-комментарий подписывает только ближайший компонент того же родительского узла', async () => {
+    const input = [
+        '{/* Первая метка */}',
+        '<Badge tone="green" />',
+        '',
+        'До {/* Вторая',
+        ' метка */} <Badge tone="blue" /> и <Badge /> после.',
+        '',
+        '<Panel>',
+        '  {/* Кнопка в панели */}',
+        '  <Button>',
+        '',
+        '  Исходный текст',
+        '',
+        '  </Button>',
+        '  {/* Комментарий внутри панели */}',
+        '</Panel>',
+        '',
+        '<Badge />',
+        '',
+        '{/* Отдельная заметка */}',
+        '',
+        'Обычный текст.',
+        '',
+        '<Badge />',
+        '',
+        '{/* Два комментария */ /* не название */}',
+        '<Badge />',
+        '',
+        'До {/* mdx-fragment:example */}<Badge /> после.',
+        '',
+    ].join('\r\n');
+    const session = await open(input);
+    const all = nodes(session.content);
+    assert.deepEqual(
+        all.filter((node) => node.attrs?.label === 'Badge' || node.attrs?.name === 'Button')
+            .map((node) => node.attrs.commentLabel),
+        ['Первая метка', 'Вторая метка', null, 'Кнопка в панели', null, null, null, null],
+    );
+    assert.equal(all.filter((node) => node.attrs?.label === 'Комментарий MDX').length, 7);
+    assert.equal(session.serialize(session.content), input);
+    const doc = structuredClone(session.content);
+    edit(doc, 'Исходный текст', 'Изменённый текст');
+    assert.equal(session.serialize(doc), input.replace('Исходный текст', 'Изменённый текст'));
+});
+
 test('attributes remain editable after adding children to a self-closing component', async () => {
     const source = '- Первый\n- <Card title="old" />\n- Последний __текст__';
     const components = { Card: [{ name: 'children', type: 'ReactNode' }] };

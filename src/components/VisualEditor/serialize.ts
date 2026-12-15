@@ -445,16 +445,20 @@ export function serializeVisualDocument(
 
         if (node.type !== before.type) return undefined;
         const paired = node.type === 'mdxComponent' || node.type === 'mdxInlineComponent';
+        const attrs =
+            node.attrs?.commentLabel !== before.attrs?.commentLabel
+                ? { ...node.attrs, commentLabel: before.attrs.commentLabel }
+                : node.attrs;
         const sameAttrs = paired
             ? equal(
-                  { ...node.attrs, opening: before.attrs.opening, attributeCount: before.attrs.attributeCount },
+                  { ...attrs, opening: before.attrs.opening, attributeCount: before.attrs.attributeCount },
                   before.attrs,
               )
-            : equal(node.attrs, before.attrs);
+            : equal(attrs, before.attrs);
 
         if (!sameAttrs) return undefined;
 
-        if (equal(node, before)) return slice(tracked);
+        if (equal({ ...node, attrs }, before)) return slice(tracked);
 
         if (paired && equal(node.content, before.content)) {
             return patch(tracked, [

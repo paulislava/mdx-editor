@@ -1891,6 +1891,44 @@ test('selecting an unchanged fragment in visual mode inserts a linked card and u
     }
 });
 
+test('card titles retain the JSX name and follow preceding MDX comments on delete and Undo', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '# До\n\n{/* Первый */}\n<Badge tone="green" />\n\nДо {/* Второй */} <Badge /> после.\n';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: { Badge: { description: 'Значок', attributes: [] } },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const labels = () => [...content.querySelectorAll('[data-mdx-component-card-label]')].map((node) => node.textContent);
+        const counts = () => [...content.querySelectorAll('[data-mdx-attribute-count]')].map((node) => node.textContent);
+        assert.deepEqual(labels(), ['Badge · Первый', 'Badge · Второй']);
+        assert.deepEqual(counts(), ['1', '0']);
+        const { editor } = content;
+        let comment;
+        editor.state.doc.descendants((node, position) => {
+            if (node.attrs.raw === '{/* Первый */}') comment = position;
+        });
+        await act(async () => editor.commands.setNodeSelection(comment));
+        const remove = container.querySelector('button[aria-label="Удалить комментарий"]');
+        assert.ok(remove);
+        await act(async () => remove.click());
+        assert.equal(changes.at(-1), source.replace('{/* Первый */}\n', ''));
+        assert.deepEqual(labels(), ['Значок', 'Badge · Второй']);
+        assert.deepEqual(counts(), ['1', '0']);
+        await act(async () => editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+        assert.deepEqual(labels(), ['Badge · Первый', 'Badge · Второй']);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('a selected MDX comment can be removed with the visual toolbar and restored with Undo', async () => {
     const container = document.createElement('div');
     document.body.append(container);

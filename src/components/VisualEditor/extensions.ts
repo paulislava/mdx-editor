@@ -5,6 +5,8 @@ import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type NodeViewConstructor } from '@tiptap/pm/view';
 
+import { updateComponentCommentLabels } from './componentLabels';
+
 const source = Extension.create({
     name: 'mdxSourceRanges',
     addGlobalAttributes() {
@@ -56,6 +58,33 @@ const sourceSpan = Mark.create({
     renderHTML: () => ['span', 0],
 });
 
+const componentCommentLabels = Extension.create({
+    name: 'mdxComponentCommentLabels',
+    addGlobalAttributes() {
+        return [
+            {
+                types: ['mdxComponent', 'mdxInlineComponent', 'mdxBlock', 'mdxInline'],
+                attributes: { commentLabel: { default: null, rendered: false } },
+            },
+        ];
+    },
+    addProseMirrorPlugins() {
+        return [
+            new Plugin({
+                appendTransaction(transactions, _previous, state) {
+                    if (!transactions.some((transaction) => transaction.docChanged)) return null;
+                    const transaction = state.tr;
+                    updateComponentCommentLabels(transaction);
+
+                    return transaction.docChanged
+                        ? transaction.setMeta('addToHistory', false).setMeta('skipTrailingNode', true)
+                        : null;
+                },
+            }),
+        ];
+    },
+});
+
 const headingAnnotation = Node.create({
     name: 'mdxHeadingAnnotation',
     inline: true,
@@ -72,6 +101,10 @@ function componentTitle(name: string, count: number) {
     const forms: Record<string, string> = { one: 'атрибут', few: 'атрибута', many: 'атрибутов' };
 
     return `${name} · ${count} ${forms[attributePlural.select(count)] ?? 'атрибутов'}`;
+}
+
+function componentCaption(name: string, { displayLabel, commentLabel }: Record<string, unknown>) {
+    return commentLabel ? `${name} · ${commentLabel}` : String(displayLabel || name);
 }
 
 const componentSeparator: DOMOutputSpec = [
@@ -125,7 +158,7 @@ function component(inline: boolean) {
                 const header = document.createElement('span');
                 const settings = DOMSerializer.renderSpec(
                     document,
-                    componentSettings(node.attrs.displayLabel || node.attrs.name, node.attrs.attributeCount),
+                    componentSettings(componentCaption(node.attrs.name || '…', node.attrs), node.attrs.attributeCount),
                 ).dom;
                 const separator = DOMSerializer.renderSpec(document, componentSeparator).dom;
                 const text = document.createTextNode('');
@@ -155,10 +188,8 @@ function component(inline: boolean) {
                         contentDOM.removeAttribute('role');
                         contentDOM.removeAttribute('aria-level');
                     }
-                    const description = currentNode.attrs.displayLabel;
                     const card = currentNode.attrs.componentCard;
-                    const label = description || name;
-                    const accessibleName = description || name;
+                    const label = componentCaption(name, currentNode.attrs);
                     const action = expanded ? 'Свернуть' : 'Развернуть';
 
                     if (card) dom.dataset.mdxComponentCard = '';
@@ -177,22 +208,24 @@ function component(inline: boolean) {
                     const attributeCount = currentNode.attrs.attributeCount as number;
                     text.data = label;
                     settings.textContent = String(attributeCount);
+                    settings.setAttribute('aria-label', `Настройки компонента ${label}`);
+                    settings.setAttribute('title', `Настройки компонента ${label}`);
                     caret.data = card ? '' : ` ${expanded ? '▾' : '▸'}`;
 
                     if (card) {
                         if (!separator.parentNode) header.insertBefore(separator, settings);
                         button.removeAttribute('aria-expanded');
                         button.removeAttribute('aria-description');
-                        button.setAttribute('aria-label', `Выбрать компонент ${accessibleName}`);
-                        button.title = `Выбрать компонент ${accessibleName}`;
+                        button.setAttribute('aria-label', `Выбрать компонент ${label}`);
+                        button.title = `Выбрать компонент ${label}`;
                     } else {
                         separator.parentNode?.removeChild(separator);
                         button.setAttribute('aria-expanded', String(expanded));
-                        button.setAttribute('aria-label', `${action} ${accessibleName}`);
+                        button.setAttribute('aria-label', `${action} ${label}`);
                         const hint = 'Двойной щелчок открывает атрибуты';
                         button.setAttribute(
                             'aria-description',
-                            attributeCount ? `${componentTitle(accessibleName, attributeCount)}. ${hint}` : hint,
+                            attributeCount ? `${componentTitle(label, attributeCount)}. ${hint}` : hint,
                         );
                         button.title = hint;
                     }
@@ -278,7 +311,7 @@ function component(inline: boolean) {
                 [
                     tag,
                     { 'data-mdx-component-label': '', contenteditable: 'false' },
-                    componentTitle(node.attrs.displayLabel || node.attrs.name || '…', node.attrs.attributeCount),
+                    componentTitle(componentCaption(node.attrs.name || '…', node.attrs), node.attrs.attributeCount),
                 ],
                 [tag, { 'data-mdx-component-content': '' }, 0],
             ];
@@ -317,7 +350,7 @@ function opaque(inline: boolean) {
 
             if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
 
-            const label = node.attrs.displayLabel || node.attrs.label;
+            const label = componentCaption(node.attrs.label, node.attrs);
             const card = { 'data-mdx-opaque': '', contenteditable: 'false', 'data-mdx-component-card': '' };
             const src = node.attrs.imagePreview && imageSource(node.attrs.imagePreview.src);
 
@@ -341,13 +374,9 @@ function opaque(inline: boolean) {
             return [
                 inline ? 'span' : 'div',
                 card,
-                [
-                    inline ? 'span' : 'div',
-                    { 'data-mdx-component-card-label': '' },
-                    node.attrs.displayLabel || node.attrs.label,
-                ],
+                [inline ? 'span' : 'div', { 'data-mdx-component-card-label': '' }, label],
                 componentSeparator,
-                componentSettings(node.attrs.displayLabel || node.attrs.label, node.attrs.attributeCount),
+                componentSettings(label, node.attrs.attributeCount),
                 ...(node.attrs.canHaveChildren
                     ? [
                           [
@@ -519,6 +548,7 @@ export const visualExtensions: Extensions = [
     Code.extend({ excludes: '' }),
     source,
     sourceSpan,
+    componentCommentLabels,
     parentOutlines,
     headingAnnotation,
     component(false),

@@ -2,6 +2,7 @@
 // MDX projection and serialization use mutually recursive functions.
 import { getSchema, type JSONContent } from '@tiptap/core';
 import { Fragment as ProseMirrorFragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Transform } from '@tiptap/pm/transform';
 
 import { componentAttributes, componentDescription } from '../../utils/componentManifest';
 import { CHILDREN_PROP } from '../../constants';
@@ -11,6 +12,7 @@ import type { Fragment, MdxComponents } from '../Editor/Editor.types';
 import { visualExtensions } from './extensions';
 import { serializeVisualDocument } from './serialize';
 import { openingTagEnd } from './attributeSource';
+import { mdxCommentBody, updateComponentCommentLabels } from './componentLabels';
 
 const loadVisualParser = () => import('@paulislava/mdx-editor-frontend/visual-parser');
 export type VisualMdxNode = ReturnType<Awaited<ReturnType<typeof loadVisualParser>>['parseVisualMdx']>;
@@ -629,6 +631,7 @@ function protectedStructure(
     delete attrs.sourceId;
     delete attrs.attributeCount;
     delete attrs.displayLabel;
+    delete attrs.commentLabel;
     delete attrs.componentCard;
     delete attrs.imagePreview;
     delete attrs.canHaveChildren;
@@ -657,6 +660,7 @@ function semanticDocument(node: JSONContent, normalizeStandaloneJsx = false): JS
     delete attrs.spread;
     delete attrs.attributeCount;
     delete attrs.displayLabel;
+    delete attrs.commentLabel;
     delete attrs.componentCard;
     delete attrs.imagePreview;
     const marks = node.marks
@@ -728,7 +732,9 @@ export async function createVisualSession(
         spans: new Map(),
     };
     const root = parse(source);
-    const original = schema.nodeFromJSON(projection(context, root));
+    const labelled = new Transform(schema.nodeFromJSON(projection(context, root)));
+    updateComponentCommentLabels(labelled);
+    const original = labelled.doc;
     original.check();
     const content: JSONContent = original.toJSON();
     checkFormatting(content);
@@ -742,7 +748,7 @@ export async function createVisualSession(
             const comment =
                 tracked.ast.type === 'mdxLegacyHtmlComment' ||
                 ((tracked.ast.type === 'mdxFlowExpression' || tracked.ast.type === 'mdxTextExpression') &&
-                    /^\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}$/u.test(raw));
+                    mdxCommentBody(raw) !== undefined);
 
             if (node.type === 'mdxFragment' || comment) removableOriginalIds.add(node.attrs.sourceId);
         }
@@ -813,7 +819,12 @@ export async function createVisualSession(
         if (!previous) return node.attrs;
         const field = typeof previous.opening === 'string' ? 'opening' : 'raw';
         const next = node.attrs?.[field];
-        const attrs = { ...node.attrs, attributeCount: previous.attributeCount, displayLabel: previous.displayLabel };
+        const attrs = {
+            ...node.attrs,
+            attributeCount: previous.attributeCount,
+            displayLabel: previous.displayLabel,
+            commentLabel: previous.commentLabel,
+        };
 
         return approvedOpenings.get(id)?.has(next) ? { ...attrs, [field]: previous[field] } : attrs;
     };
@@ -948,6 +959,7 @@ export async function createVisualSession(
                         closing: `</${name}>`,
                         sourceId,
                         displayLabel: previous.attrs.displayLabel,
+                        commentLabel: previous.attrs.commentLabel,
                         attributeCount: previous.attrs.attributeCount,
                     },
                     content: inline ? [] : [{ type: 'paragraph' }],
