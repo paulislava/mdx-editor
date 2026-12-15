@@ -934,6 +934,7 @@ function VisualDocument({
                 <EditorErrorDialog title="Не удалось применить правку" message={error} onClose={() => setError(null)} />
             )}
             <EditorContent
+                data-mdx-visual-viewport=""
                 editor={editor}
                 onClick={(event) => {
                     if (!(event.target instanceof Element)) return;
@@ -1077,7 +1078,7 @@ export function VisualEditor({
     const ready = loaded && (loaded.source === value || lastEmitted.current === value);
 
     return (
-        <S.Surface data-mdx-read-only={readOnly || undefined}>
+        <S.Surface data-mdx-visual-surface="" data-mdx-read-only={readOnly || undefined}>
             {ready ? (
                 <VisualDocument
                     name={name}

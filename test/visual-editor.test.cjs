@@ -224,7 +224,15 @@ test('fullscreen keeps the same editor instance and puts its control after previ
         await act(async () => fullscreen.click());
         const surface = container.querySelector('[data-mdx-fullscreen]');
         assert.ok(surface.contains(content));
-        assert.equal(getComputedStyle(surface).position, 'fixed');
+        const layout = getComputedStyle(surface);
+        assert.equal(layout.position, 'fixed');
+        assert.equal(layout.paddingLeft, '0px');
+        assert.equal(layout.paddingRight, '0px');
+        assert.equal(layout.paddingBottom, '4px');
+        assert.equal(layout.overflowX, 'hidden');
+        assert.equal(getComputedStyle(content).flexGrow, '1');
+        assert.equal(getComputedStyle(content).maxHeight, 'none');
+        assert.equal(getComputedStyle(surface.querySelector('details')).marginBottom, '0px');
         assert.equal(container.querySelector('[data-mdx-visual-content]'), content);
         await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
         assert.equal(container.querySelector('[data-mdx-fullscreen]'), null);
@@ -251,6 +259,9 @@ test('the errors toolbar opens diagnostics and can fix one or all errors', async
             },
             onChange() {},
         })));
+        for (let i = 0; i < 100 && !container.querySelector('[aria-label="Ошибки MDX"]'); i++) {
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        }
         const button = container.querySelector('[aria-label="Ошибки MDX"]');
         assert.ok(button);
         assert.ok(button.querySelector('svg'));
@@ -260,6 +271,8 @@ test('the errors toolbar opens diagnostics and can fix one or all errors', async
         assert.ok(single?.querySelector('svg'));
         const count = dialog.querySelectorAll('ol li').length;
         assert.ok(count >= 2);
+        assert.equal(button.textContent.trim(), String(count));
+        assert.equal(getComputedStyle(button).color, 'rgb(183, 43, 26)');
         await act(async () => single.click());
         assert.equal(calls[0].input, source);
         assert.ok(calls[0].error.message);
@@ -270,6 +283,10 @@ test('the errors toolbar opens diagnostics and can fix one or all errors', async
         ).click());
         assert.equal(calls[1].input, source);
         assert.equal(calls[1].errors.length, count);
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '# Заголовок', visualModeEnabled: true, onChange() {},
+        })));
+        assert.equal(container.querySelector('[aria-label="Ошибки MDX"]'), null);
     } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -661,6 +678,7 @@ test('JSX images reveal their static source only when expanded and keep MDX unch
         for (const [index, card] of cards.entries()) {
             const toggle = card.querySelector('button[aria-expanded]');
             const image = card.querySelector('img');
+            assert.equal(card.querySelector('[data-mdx-component-separator]'), null);
             assert.equal(getComputedStyle(toggle).display, 'inline-flex');
             assert.equal(getComputedStyle(toggle).whiteSpace, 'nowrap');
             assert.equal(toggle.getAttribute('aria-expanded'), 'false');
@@ -1032,6 +1050,7 @@ test('settings buttons open the correct nested or inline component without foldi
         assert.ok(badgeSettings.closest('p'));
         const header = panelSettings.parentElement;
         assert.equal(header, fold.parentElement);
+        assert.equal(header.querySelector('[data-mdx-component-separator]'), null);
         assert.equal(getComputedStyle(fold).outline, 'none');
         assert.equal(getComputedStyle(fold).backgroundColor, 'rgba(0, 0, 0, 0)');
         assert.equal(getComputedStyle(header).alignItems, 'stretch');

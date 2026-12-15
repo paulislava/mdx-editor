@@ -11,21 +11,45 @@ export const Container = styled.div<{ $fullscreen?: boolean }>`
             position: fixed;
             z-index: 290;
             inset: 0;
-            overflow: auto;
+            display: flex;
+            flex-direction: column;
+            overflow-x: hidden;
+            overflow-y: auto;
             overscroll-behavior: contain;
-            padding: 0 16px 16px;
+            padding: 0 0 4px;
             background: ${theme.colors?.neutral0 || '#fff'};
 
             > [data-mdx-toolbar] {
                 position: sticky;
                 z-index: 1;
                 top: 0;
+                flex-shrink: 0;
                 padding-top: 12px;
+                padding-inline: 0;
                 background: ${theme.colors?.neutral0 || '#fff'};
+
+                > :first-child [role='tooltip'] {
+                    left: 0;
+                    transform: none;
+                }
+
+                > :last-child [role='tooltip'] {
+                    right: 0;
+                    left: auto;
+                    transform: none;
+                }
             }
 
-            :is(.cm-editor, .tiptap) {
-                min-height: calc(100dvh - 120px);
+            > [data-mdx-editor-body],
+            [data-mdx-editor-body] > div:not([hidden]),
+            [data-mdx-source-surface],
+            [data-mdx-visual-surface],
+            [data-mdx-visual-viewport] {
+                display: flex;
+                flex: 1;
+                flex-direction: column;
+                min-width: 0;
+                min-height: 0;
             }
         `}
 
@@ -82,6 +106,18 @@ export const CodeMirror = styled(ThemedCodeMirror).attrs(({ theme }) => ({
         background-color: ${({ theme }) => theme.colors?.neutral0 || '#fff'};
     }
 
+    [data-mdx-fullscreen] &[data-mdx-source-surface] {
+        max-height: none;
+        margin-bottom: 0;
+        overflow: hidden;
+
+        > .cm-editor {
+            flex: 1;
+            min-height: 0;
+            max-height: none;
+        }
+    }
+
     & .cm-content {
         flex: 1;
         overflow: hidden;
@@ -125,6 +161,11 @@ export const KeysText = styled.details`
     margin: 1rem 0;
     font-size: 0.8em;
     display: block;
+
+    [data-mdx-fullscreen] > & {
+        flex-shrink: 0;
+        margin: 4px 0 0;
+    }
 `;
 
 export const KeysLabel = styled.summary`
@@ -246,6 +287,20 @@ export const BigActionButton = styled(ActionButton)<{
             opacity: 0.7;
             pointer-events: none;
         `}
+`;
+
+export const ErrorsButton = styled(BigActionButton)`
+    gap: 6px;
+    padding-inline: 8px;
+    font-variant-numeric: tabular-nums;
+    background: ${({ theme }) => theme.colors?.danger100 || '#fcecea'};
+    border-color: ${({ theme }) => theme.colors?.danger600 || '#d02b20'};
+    color: ${({ theme }) => theme.colors?.danger700 || '#b72b1a'};
+
+    &:hover:not(:disabled) {
+        background: ${({ theme }) => theme.colors?.danger200 || '#f5c0b8'};
+        border-color: ${({ theme }) => theme.colors?.danger700 || '#b72b1a'};
+    }
 `;
 
 export const ActionSpinner = styled(Spinner)`

@@ -68,6 +68,16 @@ export const Surface = styled.div`
         overflow-wrap: anywhere;
     }
 
+    [data-mdx-fullscreen] &[data-mdx-visual-surface] {
+        margin-block-end: 0;
+    }
+
+    [data-mdx-fullscreen] & .tiptap {
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+    }
+
     .tiptap:focus {
         outline: none;
         background-color: color-mix(in srgb, var(--mdx-background) 97%, var(--mdx-accent));

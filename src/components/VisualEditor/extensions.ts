@@ -123,6 +123,7 @@ function component(inline: boolean) {
                     document,
                     componentSettings(node.attrs.displayLabel || node.attrs.name, node.attrs.attributeCount),
                 ).dom;
+                const separator = DOMSerializer.renderSpec(document, componentSeparator).dom;
                 const text = document.createTextNode('');
                 const caret = document.createTextNode('');
                 const contentDOM = document.createElement(tag);
@@ -135,7 +136,7 @@ function component(inline: boolean) {
                 contentDOM.dataset.mdxComponentContent = '';
                 header.dataset.mdxComponentHeader = '';
                 header.contentEditable = 'false';
-                header.append(button, DOMSerializer.renderSpec(document, componentSeparator).dom, settings);
+                header.append(button, settings);
                 dom.append(header, contentDOM);
                 let currentNode = node;
                 let expanded = true;
@@ -166,11 +167,13 @@ function component(inline: boolean) {
                     caret.data = card ? '' : ` ${expanded ? '▾' : '▸'}`;
 
                     if (card) {
+                        if (!separator.parentNode) header.insertBefore(separator, settings);
                         button.removeAttribute('aria-expanded');
                         button.removeAttribute('aria-description');
                         button.setAttribute('aria-label', `Выбрать компонент ${accessibleName}`);
                         button.title = `Выбрать компонент ${accessibleName}`;
                     } else {
+                        separator.parentNode?.removeChild(separator);
                         button.setAttribute('aria-expanded', String(expanded));
                         button.setAttribute('aria-label', `${action} ${accessibleName}`);
                         const hint = 'Двойной щелчок открывает атрибуты';
@@ -311,7 +314,6 @@ function opaque(inline: boolean) {
                         'span',
                         { 'data-mdx-image-header': '' },
                         ['button', { type: 'button', 'data-mdx-image-toggle': '', 'aria-expanded': 'false' }, label],
-                        componentSeparator,
                         componentSettings(label, node.attrs.attributeCount),
                     ],
                     [

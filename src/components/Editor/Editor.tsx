@@ -723,19 +723,22 @@ const EditorInner: FC<EditorProps> = ({
                     role={visualModeEnabled ? 'group' : undefined}
                     aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
                 >
-                    <ActionTooltip text={hasMdxErrors ? `Ошибки MDX (${currentErrors.length})` : 'Ошибки MDX'}>
-                        <S.BigActionButton
-                            as="button"
-                            type="button"
-                            aria-label="Ошибки MDX"
-                            aria-haspopup="dialog"
-                            aria-expanded={errorsOpen}
-                            onClick={() => setErrorsOpen(true)}
-                            $compact
-                        >
-                            <ActionIcon name="error" />
-                        </S.BigActionButton>
-                    </ActionTooltip>
+                    {hasMdxErrors && (
+                        <ActionTooltip text={`Ошибки MDX (${currentErrors.length})`}>
+                            <S.ErrorsButton
+                                as="button"
+                                type="button"
+                                aria-label="Ошибки MDX"
+                                aria-haspopup="dialog"
+                                aria-expanded={errorsOpen}
+                                onClick={() => setErrorsOpen(true)}
+                                $compact
+                            >
+                                <ActionIcon name="error" />
+                                <span aria-hidden="true">{currentErrors.length}</span>
+                            </S.ErrorsButton>
+                        </ActionTooltip>
+                    )}
                     {adapter && (
                         <ActionTooltip text="Исправить MDX · Ctrl/⌘+Shift+F">
                             <S.BigActionButton
@@ -846,9 +849,10 @@ const EditorInner: FC<EditorProps> = ({
                     onClose={() => setVisualError(null)}
                 />
             )}
-            <S.EditorContainer>
+            <S.EditorContainer data-mdx-editor-body="">
                 <div hidden={isVisual}>
                     <S.CodeMirror
+                        data-mdx-source-surface=""
                         ref={ref}
                         onChange={onSourceChange}
                         value={sourceValue}
