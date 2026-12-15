@@ -1,6 +1,6 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { EditorView, keymap, tooltips } from '@codemirror/view';
 import { startCompletion } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -35,6 +35,21 @@ import {
     type AttributeField,
 } from './attributeForm';
 import { AttributeSurface, LinkControls } from './VisualEditor.styled';
+
+const AttributeForm = styled(LinkControls)`
+    position: relative;
+`;
+
+const TooltipLayer = styled.div`
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    pointer-events: none;
+
+    .cm-tooltip {
+        pointer-events: auto;
+    }
+`;
 
 const Draft = styled.div<{ $scroll: boolean }>`
     flex: 0 0 100%;
@@ -222,6 +237,7 @@ function AttributeValueEditor({
     jsonMode,
     errorId,
     onCreateEditor,
+    tooltipExtension,
 }: {
     label: string;
     value: string;
@@ -232,6 +248,7 @@ function AttributeValueEditor({
     jsonMode?: boolean;
     errorId?: string;
     onCreateEditor?(editor: EditorView): void;
+    tooltipExtension?: Extension;
 }) {
     const extensions = useMemo(
         () => [
@@ -241,9 +258,10 @@ function AttributeValueEditor({
             }),
             EditorView.lineWrapping,
             valueHighlighting,
+            ...(tooltipExtension ? [tooltipExtension] : []),
             ...(jsonMode ? jsonExtensions : language ? [language] : []),
         ],
-        [label, jsonMode, language, errorId],
+        [label, jsonMode, language, errorId, tooltipExtension],
     );
 
     return (
@@ -364,6 +382,8 @@ export function VisualAttributesEditor({
     onClose(): void;
 }) {
     const [value, setValue] = useState(draft.opening);
+    const [openingPreview, setOpeningPreview] = useState<{ base: string; rendered: string }>();
+    const [tooltipHost, setTooltipHost] = useState<HTMLDivElement | null>(null);
     const [componentName, setComponentName] = useState(initialComponentName ?? '');
     const [error, setError] = useState<string>();
     const [confirming, setConfirming] = useState(false);
@@ -479,9 +499,30 @@ export function VisualAttributesEditor({
                 (jsonValue !== undefined && jsonValue !== JSON.stringify(field.json, null, 2))
             );
         });
+    const tooltipExtension = useMemo(() => {
+        if (!tooltipHost) return undefined;
+
+        return tooltips({
+            parent: tooltipHost,
+            position: 'absolute',
+            tooltipSpace: () => {
+                const dialog = tooltipHost.closest('[role="dialog"], dialog');
+                const bounds = dialog?.getBoundingClientRect();
+                const viewport = tooltipHost.ownerDocument.defaultView ?? window;
+
+                return {
+                    top: Math.max(0, bounds?.top ?? 0),
+                    left: Math.max(0, bounds?.left ?? 0),
+                    bottom: Math.min(viewport.innerHeight, bounds?.bottom ?? viewport.innerHeight),
+                    right: Math.min(viewport.innerWidth, bounds?.right ?? viewport.innerWidth),
+                };
+            },
+        });
+    }, [tooltipHost]);
     const extensions = useMemo(
         () => [
             ...(language ? [language] : []),
+            ...(tooltipExtension ? [tooltipExtension] : []),
             EditorView.lineWrapping,
             keymap.of([{ key: 'Mod-k', run: startCompletion }]),
             linter(
@@ -493,7 +534,7 @@ export function VisualAttributesEditor({
                 { delay: 200 },
             ),
         ],
-        [draft, language],
+        [draft, language, tooltipExtension],
     );
 
     const requestClose = async () => {
@@ -504,15 +545,11 @@ export function VisualAttributesEditor({
         else onClose();
     };
 
-    const apply = async () => {
-        if (applying) return;
-        await fieldQueue.current;
-        let { current } = valueRef;
-
-        try {
-            const currentFields = await readAttributeFields(current, attributeDefinitions ?? []);
+    const buildOpening = useCallback(
+        async (opening: string) => {
+            const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);
             const jsonValues = new Map(
-                displayed.flatMap((field) =>
+                currentFields.flatMap((field) =>
                     Object.prototype.hasOwnProperty.call(jsonEdits, field.name)
                         ? [
                               [
@@ -554,9 +591,13 @@ export function VisualAttributesEditor({
                     }),
             );
             const edits = Object.fromEntries(replacements.filter((entry) => entry !== undefined));
-            current = applyRawAttributeFields(current, currentFields, edits);
+            const edited = applyRawAttributeFields(opening, currentFields, edits);
 
-            const additions = visibleNames.flatMap((name) => {
+            const namesForAdditions = new Set([
+                ...currentFields.filter((field) => field.required).map((field) => field.name),
+                ...chosenFields,
+            ]);
+            const additions = Array.from(namesForAdditions).flatMap((name) => {
                 if (
                     !chosenFields.includes(name) &&
                     !jsonValues.has(name) &&
@@ -572,7 +613,42 @@ export function VisualAttributesEditor({
                     ? []
                     : [{ name: nameOf(name), raw }];
             });
-            current = await insertRawAttributes(current, additions);
+
+            return insertRawAttributes(edited, additions);
+        },
+        [attributeDefinitions, chosenFields, jsonEdits, rawEdits, removed, renames],
+    );
+    const hasPendingEdits =
+        chosenFields.length > 0 ||
+        removed.length > 0 ||
+        renames.size > 0 ||
+        Object.keys(rawEdits).length > 0 ||
+        Object.keys(jsonEdits).length > 0;
+
+    useEffect(() => {
+        if (!hasPendingEdits) return undefined;
+        let active = true;
+
+        buildOpening(value)
+            .then((rendered) => {
+                if (active) setOpeningPreview({ base: value, rendered });
+            })
+            .catch(() => {
+                // Keep the last valid preview while the form contains an incomplete value.
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [value, buildOpening, hasPendingEdits]);
+
+    const apply = async () => {
+        if (applying) return;
+        await fieldQueue.current;
+        let current: string;
+
+        try {
+            current = await buildOpening(valueRef.current);
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
 
@@ -727,7 +803,8 @@ export function VisualAttributesEditor({
         },
     };
     const body = (
-        <LinkControls role="group" aria-label={title}>
+        <AttributeForm role="group" aria-label={title}>
+            <TooltipLayer ref={setTooltipHost} />
             <Draft $scroll={!inDialog || !controls?.dialog}>
                 {initialComponentName !== undefined && (
                     <div className="mdx-attribute-name-field">
@@ -788,6 +865,7 @@ export function VisualAttributesEditor({
                                     disabled={applying}
                                     errorId={errorId}
                                     jsonMode
+                                    tooltipExtension={tooltipExtension}
                                     onCreateEditor={(view) => focusAddedValue(field.name, view.contentDOM)}
                                     onChange={(next) => {
                                         setRemoved((names) => names.filter((name) => name !== field.name));
@@ -911,6 +989,7 @@ export function VisualAttributesEditor({
                                             disabled={applying}
                                             errorId={errorId}
                                             language={language}
+                                            tooltipExtension={tooltipExtension}
                                             onCreateEditor={(view) => focusAddedValue(field.name, view.contentDOM)}
                                             onChange={(next) => {
                                                 setRemoved((names) => names.filter((name) => name !== field.name));
@@ -999,10 +1078,17 @@ export function VisualAttributesEditor({
                 <CodeMirror
                     className="mdx-attribute-opening-editor"
                     aria-label="Открывающий тег компонента"
-                    value={value}
+                    value={hasPendingEdits && openingPreview?.base === value ? openingPreview.rendered : value}
                     readOnly={applying}
                     onChange={(next) => {
+                        valueRef.current = next;
                         setValue(next);
+                        setOpeningPreview(undefined);
+                        setChosenFields([]);
+                        setRemoved([]);
+                        setRenames(new Map());
+                        setRawEdits({});
+                        setJsonEdits({});
                         setError(undefined);
                     }}
                     extensions={extensions}
@@ -1022,7 +1108,7 @@ export function VisualAttributesEditor({
                 </Tooltip>
             )}
             {error && (controls?.alert?.(error, () => setError(undefined)) ?? <span role="alert">{error}</span>)}
-        </LinkControls>
+        </AttributeForm>
     );
     const confirmation = confirming && <Confirm onCancel={() => setConfirming(false)} onDiscard={onClose} />;
 

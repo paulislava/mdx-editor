@@ -480,3 +480,67 @@ test('adding a boolean attribute checks it immediately and offers no text value'
         container.remove();
     }
 });
+
+test('the opening tag reflects an attribute rename before applying and preserves subsequent code edits', async () => {
+    const source = '<Button targetBlank type="button" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let applied;
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft,
+            attributeDefinitions: [{ name: 'targetBlank', type: 'boolean' }],
+            onApply: async (_source, opening) => { applied = opening; },
+            onClose() {},
+        })));
+        const input = container.querySelector('[aria-label="Имя атрибута: targetBlank"]');
+        const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+        await React.act(async () => {
+            input.focus();
+            setter.call(input, 'targetBlankT');
+            input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        });
+        const opening = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        assert.equal(editorText(opening), '<Button targetBlankT type="button" />');
+        assert.equal(applied, undefined);
+        await React.act(async () => changeEditor(opening, '<Button targetBlankT type="submit" />'));
+        await React.act(async () => container.querySelector('[aria-label="Применить атрибуты"]').click());
+        assert.equal(applied, '<Button targetBlankT type="submit" />');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('opening-tag tooltips mount outside the CodeMirror field', async () => {
+    const { showTooltip } = require('@codemirror/view');
+    const source = '<Card />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const tooltip = showTooltip.of({
+        pos: 1,
+        create() {
+            const element = document.createElement('div');
+            element.textContent = 'Подсказка атрибута';
+            return { dom: element };
+        },
+    });
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, language: tooltip, onApply: async () => {}, onClose() {},
+        })));
+        const field = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        const popup = container.querySelector('.cm-tooltip');
+        assert.ok(popup);
+        assert.equal(popup.textContent, 'Подсказка атрибута');
+        assert.equal(field.contains(popup), false);
+        assert.ok(popup.closest('[role="group"]'));
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
