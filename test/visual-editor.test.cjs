@@ -695,8 +695,8 @@ test('keyboard help shows the shortcuts available in each editor mode', async ()
         await act(async () => button.click());
         await waitForContent(container);
         assert.ok(help()?.open, 'подсказка должна остаться открытой при смене режима');
-        assert.match(help().textContent, /Control\+B/);
-        assert.match(help().textContent, /Control\+K[^—]+— добавить или изменить ссылку/);
+        assert.match(help().textContent, /Ctrl\+B/);
+        assert.match(help().textContent, /Ctrl\+K[^—]+— добавить или изменить ссылку/);
         assert.match(help().textContent, /автоисправление/);
         assert.doesNotMatch(help().textContent, /автодополнение/);
         await act(async () => button.click());
@@ -1228,6 +1228,91 @@ test('component card opens the popup with its boolean attribute', async () => {
     }
 });
 
+test('leaf component card shows pointer and opens settings from the entire card', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'До <Badge /> после', visualModeEnabled: true, defaultVisualMode: true,
+            components: { Badge: [] }, onChange() {},
+        })));
+        const content = await waitForContent(container);
+        const card = content.querySelector('[data-mdx-component-card]');
+        assert.equal(getComputedStyle(card).cursor, 'pointer');
+        assert.notEqual(getComputedStyle(card).marginInlineEnd, '');
+        await act(async () => card.click());
+        assert.equal((await waitForDialog()).querySelector('h2').textContent, 'Атрибуты компонента Badge');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('self-closing components offer children only when declared and preserve attributes', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    const source = 'До <Card title="тест" /> и <Badge /> после';
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            components: {
+                Card: [{ name: 'children', type: 'ReactNode', possibleTypes: [], possibleValues: [] }],
+                Badge: [],
+            },
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const cards = [...content.querySelectorAll('[data-mdx-component-card]')];
+        const add = cards[0].querySelector('button[aria-label="Добавить потомка"]');
+        assert.ok(add);
+        assert.equal(add.title, 'Добавить потомка');
+        assert.equal(cards[1].querySelector('button[aria-label="Добавить потомка"]'), null);
+        await act(async () => add.click());
+        assert.equal(changes.at(-1), 'До <Card title="тест"></Card> и <Badge /> после');
+        await act(async () => content.editor.commands.insertContent('дочерний текст'));
+        assert.equal(changes.at(-1), 'До <Card title="тест">дочерний текст</Card> и <Badge /> после');
+        await act(async () => content.editor.commands.undo());
+        await act(async () => content.editor.commands.undo());
+        assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('component child conversion preserves list source and remains editable after reopen', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '- Первый **важный**\n- <Card />\n- Не трогать __разметку__';
+    const components = { Card: [{ name: 'children', type: 'ReactNode', possibleTypes: [], possibleValues: [] }] };
+    const changes = [];
+    const render = (value) => React.createElement(Editor, {
+        name: 'MDX', value, components, visualModeEnabled: true, defaultVisualMode: true,
+        onChange: ({ target }) => changes.push(target.value),
+    });
+    try {
+        await act(async () => root.render(render(source)));
+        const content = await waitForContent(container);
+        await act(async () => content.querySelector('button[aria-label="Добавить потомка"]').click());
+        const expected = source.replace('<Card />', '<Card></Card>');
+        assert.equal(changes.at(-1), expected);
+        await act(async () => root.unmount());
+        const nextRoot = createRoot(container);
+        await act(async () => nextRoot.render(render(expected)));
+        const reopened = await waitForContent(container);
+        const child = reopened.querySelector('[data-mdx-component-content]');
+        assert.ok(child);
+        assert.equal(child.hidden, false);
+        await act(async () => nextRoot.unmount());
+    } finally {
+        if (container.isConnected) container.remove();
+    }
+});
+
 test('visual component completion uses the manifest and inserts one undoable component', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -1243,7 +1328,10 @@ test('visual component completion uses the manifest and inserts one undoable com
         const content = await waitForContent(container);
         const editor = content.editor;
         await act(async () => editor.commands.setTextSelection(3));
-        const button = container.querySelector('button[aria-label="Вставить компонент"]');
+        const button = container.querySelector('button[aria-label="Добавить компонент"]');
+        const toolbar = container.querySelector('[aria-label="Форматирование MDX"]');
+        assert.equal([...toolbar.querySelectorAll('button')].at(-1) === button, true);
+        assert.equal(button.textContent, 'Добавить компонент');
         assert.ok(button);
         await act(async () => button.click());
         const picker = await waitForDialog();
@@ -1266,6 +1354,54 @@ test('visual component completion uses the manifest and inserts one undoable com
     }
 });
 
+test('Ctrl+I opens the component picker without changing formatting', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'Текст', visualModeEnabled: true, defaultVisualMode: true,
+            components: { Card: [] }, onChange: () => {},
+        })));
+        const content = await waitForContent(container);
+        await act(async () => content.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+            key: 'i', code: 'KeyI', ctrlKey: true, bubbles: true, cancelable: true,
+        })));
+        assert.equal(document.querySelector('dialog[open] h2')?.textContent, 'Вставить компонент');
+        assert.equal(content.editor.isActive('italic'), false);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Windows displays Ctrl+Space and opens the component picker with it', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'Текст', visualModeEnabled: true, defaultVisualMode: true,
+            components: { Card: [] }, onChange: () => {},
+        })));
+        const content = await waitForContent(container);
+        const help = container.querySelector('details').textContent;
+        assert.match(help, /Ctrl\+Space — добавить компонент/);
+        assert.doesNotMatch(help, /Win\+I|Cmd\+/);
+        await act(async () => content.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+            key: ' ', code: 'Space', ctrlKey: true, bubbles: true, cancelable: true,
+        })));
+        assert.equal(document.querySelector('dialog[open] h2')?.textContent, 'Вставить компонент');
+    } finally {
+        if (originalPlatform) Object.defineProperty(navigator, 'platform', originalPlatform);
+        else delete navigator.platform;
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('the component picker inserts beside a code block when the cursor is inside code', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -1280,7 +1416,7 @@ test('the component picker inserts beside a code block when the cursor is inside
         })));
         const editor = (await waitForContent(container)).editor;
         await act(async () => editor.commands.setTextSelection(5));
-        await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
+        await act(async () => container.querySelector('button[aria-label="Добавить компонент"]').click());
         await act(async () => document.querySelector('button[role="option"]').click());
         assert.equal(changes.at(-1), source.replace('После блока', '<Card></Card>\n\nПосле блока'));
         await act(async () => editor.commands.undo());
@@ -1311,7 +1447,7 @@ test('component insertion is immediate and missing required attributes are nonbl
         const content = await waitForContent(container);
         const selectComponent = async (name) => {
             await act(async () => content.editor.commands.setTextSelection(3));
-            await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
+            await act(async () => container.querySelector('button[aria-label="Добавить компонент"]').click());
             const picker = await waitForDialog();
             const option = [...picker.querySelectorAll('button[role="option"]')].find((node) => node.textContent === name);
             await act(async () => option.click());
@@ -1389,7 +1525,7 @@ test('component insertion in an empty list item preserves its marker and undo st
             if (node.type.name === 'paragraph' && !node.content.size && parent.type.name === 'listItem') emptyItem = position + 1;
         });
         await act(async () => editor.commands.setTextSelection(emptyItem));
-        await act(async () => container.querySelector('button[aria-label="Вставить компонент"]').click());
+        await act(async () => container.querySelector('button[aria-label="Добавить компонент"]').click());
         await act(async () => (await waitForDialog()).querySelector('button[role="option"]').click());
         const inserted = '- До\n- <Card></Card>\n- После\n';
         assert.equal(changes.at(-1), inserted);
@@ -1399,6 +1535,71 @@ test('component insertion in an empty list item preserves its marker and undo st
         assert.equal(changes.at(-1), inserted);
         await act(async () => editor.commands.undo());
         assert.equal(changes.at(-1), source);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('Enter and Shift+Enter open a paragraph before a block at the document boundary', async () => {
+    const { GapCursor } = require('@tiptap/pm/gapcursor');
+    const { NodeSelection } = require('@tiptap/pm/state');
+    for (const [block, selection] of [
+        ['<Card tone="warm" />', doc => new GapCursor(doc.resolve(0))],
+        ['| Title |\n| --- |\n| data |', doc => NodeSelection.create(doc, 0)],
+    ]) {
+        for (const shiftKey of [false, true]) {
+            const container = document.createElement('div');
+            document.body.append(container);
+            const root = createRoot(container);
+            const changes = [];
+            try {
+                await act(async () => root.render(React.createElement(Editor, {
+                    name: 'MDX', value: block, visualModeEnabled: true, defaultVisualMode: true,
+                    onChange: ({ target }) => changes.push(target.value),
+                })));
+                const content = await waitForContent(container);
+                const { editor } = content;
+                await act(async () => editor.view.dispatch(editor.state.tr.setSelection(selection(editor.state.doc))));
+                await act(async () => content.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                    key: 'Enter', code: 'Enter', shiftKey, bubbles: true, cancelable: true,
+                })));
+                assert.equal(editor.state.selection.$from.parent.type.name, 'paragraph');
+                assert.equal(editor.state.doc.firstChild.childCount, shiftKey ? 1 : 0);
+                await act(async () => editor.commands.insertContent('Текст'));
+                assert.equal(changes.at(-1), (shiftKey ? '<br />' : '') + 'Текст\n\n' + block);
+                assert.equal(document.querySelector('dialog[open]'), null);
+            } finally {
+                await act(async () => root.unmount());
+                container.remove();
+            }
+        }
+    }
+});
+
+test('Shift+Enter before a selected inline JSX component preserves the component', async () => {
+    const { NodeSelection } = require('@tiptap/pm/state');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: 'До <Card /> после', visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const { editor } = content;
+        let position;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.attrs.label === 'Card') position = pos;
+        });
+        await act(async () => editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, position))));
+        await act(async () => content.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+            key: 'Enter', shiftKey: true, bubbles: true, cancelable: true,
+        })));
+        assert.deepEqual(changes, ['До <br /><Card /> после']);
+        assert.equal(document.querySelector('dialog[open]'), null);
     } finally {
         await act(async () => root.unmount());
         container.remove();

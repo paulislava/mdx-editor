@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import type { Editor as TiptapEditor, JSONContent } from '@tiptap/react';
 import { closeHistory } from '@tiptap/pm/history';
+import { GapCursor } from '@tiptap/pm/gapcursor';
 import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state';
 import {
     Fragment as ProseMirrorFragment,
@@ -18,6 +19,7 @@ import { ActionIcon } from '../Editor/ActionIcon';
 import type { EditorProps, Fragment, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
 import { CHILDREN_PROP } from '../../constants';
 import { componentAttributes, componentDescription } from '../../utils/componentManifest';
+import { getKeyboardShortcuts } from '../../utils/keyboardShortcuts';
 import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
 import { LinkDialog } from '../Editor/LinkDialog';
 import { createSourceLinkEdit, type LinkAttributes, type LinkEdit } from '../Editor/linkSource';
@@ -370,6 +372,7 @@ function VisualToolbar({
         else if (value === 0) editor.chain().focus().setParagraph().run();
     };
 
+    const { mac, windows, modifier, addComponent } = getKeyboardShortcuts();
     const toggle = (
         icon: Parameters<typeof ActionIcon>[0]['name'],
         title: string,
@@ -381,10 +384,10 @@ function VisualToolbar({
             text={`${title}${
                 (
                     {
-                        bold: ' · Ctrl/⌘+B',
-                        italic: ' · Ctrl/⌘+I',
-                        underline: ' · Ctrl/⌘+U',
-                        link: ' · Ctrl/⌘+K',
+                        bold: ` · ${modifier}+B`,
+                        italic: !hasComponents || mac || windows ? ` · ${modifier}+I` : '',
+                        underline: ` · ${modifier}+U`,
+                        link: ` · ${modifier}+K`,
                     } as Record<string, string>
                 )[icon] || ''
             }`}
@@ -406,7 +409,7 @@ function VisualToolbar({
     return (
         <>
             <S.Toolbar role="group" aria-label="Форматирование MDX">
-                <ActionTooltip text="Отменить · Ctrl/⌘+Z">
+                <ActionTooltip text={`Отменить · ${modifier}+Z`}>
                     <button
                         aria-label="Отменить"
                         title="Отменить"
@@ -418,7 +421,7 @@ function VisualToolbar({
                         <ActionIcon name="undo" />
                     </button>
                 </ActionTooltip>
-                <ActionTooltip text="Повторить · Ctrl/⌘+Shift+Z">
+                <ActionTooltip text={`Повторить · ${modifier}+Shift+Z`}>
                     <button
                         aria-label="Повторить"
                         title="Повторить"
@@ -466,20 +469,6 @@ function VisualToolbar({
                     editor.chain().focus().toggleOrderedList().run(),
                 )}
                 {toggle('quote', 'Цитата', state.blockquote, () => editor.chain().focus().toggleBlockquote().run())}
-                {hasComponents && (
-                    <ActionTooltip text="Вставить компонент · Ctrl+Space">
-                        <button
-                            type="button"
-                            aria-label="Вставить компонент"
-                            aria-expanded={pickerOpen}
-                            disabled={readOnly}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={openPicker}
-                        >
-                            <ActionIcon name="component" />
-                        </button>
-                    </ActionTooltip>
-                )}
                 <ActionTooltip text="Атрибуты компонента">
                     <button
                         type="button"
@@ -547,6 +536,22 @@ function VisualToolbar({
                         <ActionIcon name="clear" />
                     </button>
                 </ActionTooltip>
+                {hasComponents && (
+                    <ActionTooltip text={`Добавить компонент · ${addComponent}`}>
+                        <button
+                            type="button"
+                            aria-label="Добавить компонент"
+                            data-mdx-add-component=""
+                            aria-expanded={pickerOpen}
+                            disabled={readOnly}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={openPicker}
+                        >
+                            <ActionIcon name="component" />
+                            Добавить компонент
+                        </button>
+                    </ActionTooltip>
+                )}
             </S.Toolbar>
             {link && !readOnly && (
                 <LinkDialog
@@ -676,18 +681,48 @@ function VisualDocument({
                     },
                 },
                 handleKeyDown: (view, event) => {
-                    if (
-                        !view.editable ||
-                        event.isComposing ||
-                        event.altKey ||
-                        event.ctrlKey ||
-                        event.metaKey ||
-                        event.shiftKey ||
-                        !['Backspace', 'Delete', 'ArrowRight'].includes(event.key)
-                    ) {
+                    if (!view.editable || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
                         return false;
                     }
                     const { selection, doc } = view.state;
+
+                    if (
+                        event.key === 'Enter' &&
+                        (selection instanceof GapCursor || selection instanceof NodeSelection)
+                    ) {
+                        const { $from } = selection;
+                        const { paragraph, hardBreak } = view.state.schema.nodes;
+
+                        if (
+                            event.shiftKey &&
+                            $from.nodeAfter?.isInline &&
+                            $from.parent.canReplaceWith($from.index(), $from.index(), hardBreak)
+                        ) {
+                            const transaction = view.state.tr.insert($from.pos, hardBreak.create());
+                            transaction.setSelection(TextSelection.create(transaction.doc, $from.pos + 1));
+                            view.dispatch(closeHistory(transaction).scrollIntoView());
+
+                            return true;
+                        }
+
+                        if (
+                            $from.nodeAfter?.isBlock &&
+                            $from.parent.canReplaceWith($from.index(), $from.index(), paragraph)
+                        ) {
+                            const transaction = view.state.tr.insert(
+                                $from.pos,
+                                paragraph.create(null, event.shiftKey ? hardBreak.create() : undefined),
+                            );
+                            transaction.setSelection(
+                                TextSelection.create(transaction.doc, $from.pos + (event.shiftKey ? 2 : 1)),
+                            );
+                            view.dispatch(closeHistory(transaction).scrollIntoView());
+
+                            return true;
+                        }
+                    }
+
+                    if (event.shiftKey || !['Backspace', 'Delete', 'ArrowRight'].includes(event.key)) return false;
 
                     if (event.key === 'ArrowRight') {
                         const { $head } = selection;
@@ -796,14 +831,20 @@ function VisualDocument({
         if (!editor || !componentNames.length) return undefined;
         const content = editor.view.dom;
         const openCompletion = (event: KeyboardEvent) => {
-            if (editor.isEditable && event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'Space') {
+            const { windows } = getKeyboardShortcuts();
+            const keyI = event.code === 'KeyI' || event.key.toLowerCase() === 'i';
+            const controlOnly = event.ctrlKey && !event.metaKey;
+            const activatesPicker = controlOnly && (event.code === 'Space' || (!windows && keyI));
+
+            if (editor.isEditable && !event.altKey && !event.shiftKey && !event.isComposing && activatesPicker) {
                 event.preventDefault();
+                event.stopImmediatePropagation();
                 setPickerOpen(true);
             }
         };
-        content.addEventListener('keydown', openCompletion);
+        content.addEventListener('keydown', openCompletion, true);
 
-        return () => content.removeEventListener('keydown', openCompletion);
+        return () => content.removeEventListener('keydown', openCompletion, true);
     }, [editor, componentNames.length]);
 
     const observedDocument = useEditorState({
@@ -1149,6 +1190,33 @@ function VisualDocument({
                     }
 
                     if (!editor?.isEditable) return;
+                    const addChild = event.target.closest('[data-mdx-add-child]');
+
+                    if (addChild) {
+                        event.preventDefault();
+                        const card = addChild.closest('[data-mdx-component-card]');
+
+                        if (!card || !selectVisualNode(editor, card)) return;
+                        const { selection } = editor.state;
+
+                        if (!(selection instanceof NodeSelection)) return;
+                        try {
+                            session.addComponentChild(selection.node.attrs.sourceId, editor.getJSON(), (node) => {
+                                const component = editor.state.schema.nodeFromJSON(node);
+                                const transaction = editor.state.tr.replaceSelectionWith(component);
+                                transaction.setSelection(
+                                    TextSelection.near(transaction.doc.resolve(selection.from + 1)),
+                                );
+                                session.serialize(transaction.doc.toJSON());
+                                editor.view.dispatch(closeHistory(transaction));
+                            });
+                            editor.view.focus();
+                        } catch (failure) {
+                            setError(failure instanceof Error ? failure.message : 'Не удалось добавить потомка.');
+                        }
+
+                        return;
+                    }
                     const fragment = event.target.closest('[data-mdx-fragment]');
 
                     if (fragment) {
@@ -1161,6 +1229,13 @@ function VisualDocument({
                     if (settings) {
                         event.preventDefault();
                         openComponentSettings(settings.closest('[data-mdx-component], [data-mdx-component-card]'));
+
+                        return;
+                    }
+                    const card = event.target.closest('[data-mdx-component-card]:not([data-mdx-component])');
+
+                    if (card && !card.hasAttribute('data-mdx-image-card')) {
+                        openComponentSettings(card);
 
                         return;
                     }

@@ -10,6 +10,7 @@ import formatText, { formatMdx } from '../../utils/format';
 import completions from '../../utils/completions';
 import mdxLinter, { getMdxAutofixErrors, getMdxErrors } from '../../utils/mdxLinter';
 import { createAutoFixAdapter } from '../../utils/autoFixAdapter';
+import { getKeyboardShortcuts } from '../../utils/keyboardShortcuts';
 import { componentAttributes } from '../../utils/componentManifest';
 import { createFragmentReference } from '../../utils/fragmentMarker';
 import { expandFragmentPreview } from '../../utils/fragmentPreview';
@@ -601,6 +602,8 @@ const EditorInner: FC<EditorProps> = ({
     }, [ref, isFixing, disabled]);
 
     const autoFixLabel = isFixing ? 'Исправление…' : 'Исправить';
+    const { mac, windows, modifier, addComponent } = getKeyboardShortcuts();
+    const hasComponents = !!components && Object.keys(components).length > 0;
     const autoFixIcon = isFixing ? <S.ActionSpinner aria-hidden="true" /> : <ActionIcon name="fix" />;
     const fullscreenLabel = fullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим';
     const errorsDialog = {
@@ -774,7 +777,7 @@ const EditorInner: FC<EditorProps> = ({
                         </ActionTooltip>
                     )}
                     {adapter && (
-                        <ActionTooltip text="Исправить MDX · Ctrl/⌘+Shift+F">
+                        <ActionTooltip text={`Исправить MDX · ${modifier}+Shift+F`}>
                             <S.BigActionButton
                                 as="button"
                                 type="button"
@@ -792,7 +795,7 @@ const EditorInner: FC<EditorProps> = ({
                             </S.BigActionButton>
                         </ActionTooltip>
                     )}
-                    <ActionTooltip text={isVisual ? 'Форматировать MDX' : 'Форматировать MDX · Ctrl/⌘+H'}>
+                    <ActionTooltip text={isVisual ? 'Форматировать MDX' : `Форматировать MDX · ${modifier}+H`}>
                         <S.BigActionButton
                             as="button"
                             type="button"
@@ -975,21 +978,24 @@ const EditorInner: FC<EditorProps> = ({
                 <S.KeysLabel>Сочетания клавиш</S.KeysLabel>
                 {isVisual ? (
                     <>
-                        <div>Control+B, Control+I, Control+U (Cmd на macOS) — жирный, курсив и подчёркивание</div>
-                        <div>Control+K (Cmd+K на macOS) — добавить или изменить ссылку</div>
-                        {!!components && Object.keys(components).length > 0 && (
-                            <div>Control+Space — автодополнение компонентов</div>
-                        )}
-                        <div>Control+Z, Control+Shift+Z (Cmd на macOS) — отменить и повторить</div>
+                        <div>
+                            {modifier}+B, {modifier}+U — жирный и подчёркивание
+                        </div>
+                        <div>{modifier}+K — добавить или изменить ссылку</div>
+                        {hasComponents && <div>{addComponent} — добавить компонент</div>}
+                        {(!hasComponents || mac || windows) && <div>{modifier}+I — курсив</div>}
+                        <div>
+                            {modifier}+Z, {modifier}+Shift+Z — отменить и повторить
+                        </div>
                     </>
                 ) : (
                     <>
-                        <div>Control+Space (Cmd+K на macOS) — автодополнение тегов и атрибутов</div>
-                        <div>Control+H (Cmd+H на macOS) — форматировать содержимое</div>
-                        <div>Control+J (Cmd+J на macOS) — перейти к следующему полю фрагмента</div>
+                        <div>{mac ? 'Cmd+K' : 'Ctrl+Space'} — автодополнение тегов и атрибутов</div>
+                        <div>{modifier}+H — форматировать содержимое</div>
+                        <div>{modifier}+J — перейти к следующему полю фрагмента</div>
                     </>
                 )}
-                {adapter && <div>Control+Shift+F (Cmd+Shift+F на macOS) — автоисправление через GigaChat</div>}
+                {adapter && <div>{modifier}+Shift+F — автоисправление через GigaChat</div>}
             </S.KeysText>
         </S.Container>
     );

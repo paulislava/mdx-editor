@@ -296,6 +296,29 @@ export const Surface = styled.div`
         font: 0.85em monospace;
     }
 
+    .tiptap button[data-mdx-add-child] {
+        align-self: center;
+        min-width: 24px;
+        min-height: 24px;
+        margin-inline: 4px;
+        padding: 2px 5px;
+        color: var(--mdx-muted);
+        background: var(--mdx-active);
+        border: 0;
+        border-radius: 4px;
+        cursor: pointer;
+        font: inherit;
+    }
+
+    &[data-mdx-read-only] .tiptap button[data-mdx-add-child] {
+        display: none;
+    }
+
+    .tiptap button[data-mdx-add-child]:hover:not(:disabled) {
+        color: var(--mdx-color);
+        background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
+    }
+
     .tiptap[contenteditable='true'] button[data-mdx-component-settings]:is(:hover, :focus-visible):not(:disabled) {
         outline: none;
         color: var(--mdx-color);
@@ -350,11 +373,21 @@ export const Surface = styled.div`
         display: flex;
         align-items: stretch;
         padding: 0;
+        cursor: pointer;
+    }
+
+    .tiptap[contenteditable='true'] {
+        [data-mdx-component-card]:not([data-mdx-component]):not([data-mdx-image-card]):hover {
+            border-color: var(--mdx-accent);
+            background: var(--mdx-active);
+        }
     }
 
     .tiptap span[data-mdx-component-card]:not([data-mdx-component]) {
         display: inline-flex;
         margin-block: 2px;
+        margin-inline-start: 0.25em;
+        margin-inline-end: 0.25em;
         vertical-align: middle;
     }
 
@@ -441,6 +474,12 @@ export const Toolbar = styled.div`
     padding: 8px;
     border-block-end: 1px solid var(--mdx-border);
     background: var(--mdx-surface);
+
+    && button[data-mdx-add-component] {
+        display: inline-flex;
+        gap: 6px;
+        white-space: nowrap;
+    }
 `;
 
 export const LinkControls = styled.div`

@@ -103,6 +103,46 @@ test('изменение вложенного текста не меняет а�
     assert.equal(session.serialize(doc), input.replace('старое', 'новое'));
 });
 
+test('attributes remain editable after adding children to a self-closing component', async () => {
+    const source = '- Первый\n- <Card title="old" />\n- Последний __текст__';
+    const components = { Card: [{ name: 'children', type: 'ReactNode' }] };
+    const session = await require(modelPath).createVisualSession(source, [], components);
+    const doc = structuredClone(session.content);
+    const card = nodes(doc).find((node) => node.attrs?.label === 'Card');
+    const { sourceId } = card.attrs;
+    session.addComponentChild(sourceId, doc, (node) => Object.assign(card, node));
+    const opening = '<Card title="new">';
+    const edited = source.replace('<Card title="old" />', opening + '</Card>');
+    card.attrs.opening = opening;
+    session.acceptAttributeEdit(sourceId, opening, doc, edited);
+    assert.equal(session.serialize(doc), edited);
+});
+
+test('Enter and Shift+Enter before inline JSX preserve the component and neighboring source', async () => {
+    const { getSchema } = require('@tiptap/core');
+    const { EditorState } = require('@tiptap/pm/state');
+    const { visualExtensions } = require(extensionsPath);
+    const schema = getSchema(visualExtensions);
+    const adjacent = 'Перед <Badge flag />';
+    const trailing = '\n\nНетронутый __текст__.\n';
+
+    for (const component of ['<a href="/doc" className="test">ссылка</a>', '<Card tone={pick({ size: 2 })} />']) {
+        const session = await open(adjacent + component + trailing);
+        const doc = schema.nodeFromJSON(session.content);
+        const state = EditorState.create({ doc });
+        let before;
+        doc.descendants((node, position) => {
+            if (node.attrs.name === 'a' || node.attrs.label === 'Card') before = position;
+        });
+        assert.ok(Number.isInteger(before));
+        assert.equal(session.serialize(state.tr.split(before).doc.toJSON()), adjacent + '\n\n' + component + trailing);
+        assert.equal(
+            session.serialize(state.tr.insert(before, schema.nodes.hardBreak.create()).doc.toJSON()),
+            adjacent + '<br />' + component + trailing,
+        );
+    }
+});
+
 test('новые форматирования, блоки и спецсимволы сериализуются в валидный MDX', async () => {
     const session = await open('Исходный текст');
     const doc = {

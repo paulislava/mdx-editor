@@ -308,6 +308,7 @@ function opaque(inline: boolean) {
             label: { default: 'MDX', rendered: false },
             displayLabel: { default: null, rendered: false },
             componentCard: { default: false, rendered: false },
+            canHaveChildren: { default: false, rendered: false },
             attributeCount: { default: 0, rendered: false },
             imagePreview: { default: null, rendered: false },
         }),
@@ -347,6 +348,20 @@ function opaque(inline: boolean) {
                 ],
                 componentSeparator,
                 componentSettings(node.attrs.displayLabel || node.attrs.label, node.attrs.attributeCount),
+                ...(node.attrs.canHaveChildren
+                    ? [
+                          [
+                              'button',
+                              {
+                                  type: 'button',
+                                  'data-mdx-add-child': '',
+                                  'aria-label': 'Добавить потомка',
+                                  title: 'Добавить потомка',
+                              },
+                              '+',
+                          ] as DOMOutputSpec,
+                      ]
+                    : []),
             ];
         },
     });

@@ -431,7 +431,19 @@ export function serializeVisualDocument(
     function renderTracked(node: JSONContent, tracked: SourceBlock): string | undefined {
         const before = tracked.original;
 
-        if (!before || node.type !== before.type) return undefined;
+        if (!before) return undefined;
+
+        if (
+            ((before.type === 'mdxInline' && node.type === 'mdxInlineComponent') ||
+                (before.type === 'mdxBlock' && node.type === 'mdxComponent')) &&
+            before.attrs.canHaveChildren &&
+            before.attrs.label === node.attrs.name &&
+            node.attrs.closing === `</${before.attrs.label}>`
+        ) {
+            return rawComponent(node);
+        }
+
+        if (node.type !== before.type) return undefined;
         const paired = node.type === 'mdxComponent' || node.type === 'mdxInlineComponent';
         const sameAttrs = paired
             ? equal(

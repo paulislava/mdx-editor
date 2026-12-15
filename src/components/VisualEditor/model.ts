@@ -3,7 +3,8 @@
 import { getSchema, type JSONContent } from '@tiptap/core';
 import { Fragment as ProseMirrorFragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 
-import { componentDescription } from '../../utils/componentManifest';
+import { componentAttributes, componentDescription } from '../../utils/componentManifest';
+import { CHILDREN_PROP } from '../../constants';
 import { createFragmentReference, standaloneFragmentReference } from '../../utils/fragmentMarker';
 import type { Fragment, MdxComponents } from '../Editor/Editor.types';
 
@@ -25,6 +26,7 @@ export type VisualSession = {
         spans: ReadonlyMap<number, SourceSpan>;
     };
     createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
+    addComponentChild(sourceId: number, doc: JSONContent, apply: (node: JSONContent) => void): void;
     createFragment(documentId: string): JSONContent;
     attributeCount(opening: string): number;
     imagePreview(opening: string): ImagePreview | undefined;
@@ -292,6 +294,9 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
                     label: ast.name ?? '…',
                     displayLabel,
                     componentCard: true,
+                    canHaveChildren: componentAttributes(components?.[ast.name ?? '']).some(
+                        (attribute) => attribute.name === CHILDREN_PROP,
+                    ),
                     attributeCount,
                     imagePreview: staticImagePreview(ast),
                 },
@@ -301,7 +306,9 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
 
         if (closingStart < openingEnd) return unsupported(ast.type);
 
-        const componentCard = !ast.children?.length;
+        const componentCard =
+            !ast.children?.length &&
+            !componentAttributes(components?.[ast.name ?? '']).some((attribute) => attribute.name === CHILDREN_PROP);
 
         return remember(ast, {
             type: isInline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -624,6 +631,7 @@ function protectedStructure(
     delete attrs.displayLabel;
     delete attrs.componentCard;
     delete attrs.imagePreview;
+    delete attrs.canHaveChildren;
 
     return [[node.type, attrs, descendants]];
 }
@@ -643,7 +651,7 @@ function checkFormatting(node: JSONContent, inJsxLink = false, inHeading = false
     (node.content ?? []).forEach((child) => checkFormatting(child, inJsxLink || jsxLink, node.type === 'heading'));
 }
 
-function semanticDocument(node: JSONContent): JSONContent {
+function semanticDocument(node: JSONContent, normalizeStandaloneJsx = false): JSONContent {
     const attrs = { ...node.attrs };
     delete attrs.sourceId;
     delete attrs.spread;
@@ -669,7 +677,7 @@ function semanticDocument(node: JSONContent): JSONContent {
     const content: JSONContent[] = [];
     const nonemptyChildren = node.content?.filter((child) => child.type !== 'paragraph' || child.content?.length);
     for (const child of nonemptyChildren ?? []) {
-        const next = semanticDocument(child);
+        const next = semanticDocument(child, normalizeStandaloneJsx);
         const last = content[content.length - 1];
 
         if (
@@ -679,6 +687,20 @@ function semanticDocument(node: JSONContent): JSONContent {
         ) {
             last.text += next.text;
         } else content.push(next);
+    }
+
+    if (normalizeStandaloneJsx && node.type === 'paragraph' && content.length === 1) {
+        const [child] = content;
+
+        if (!child.marks?.length && child.type === 'mdxInline') return { ...child, type: 'mdxBlock' };
+
+        if (!child.marks?.length && child.type === 'mdxInlineComponent') {
+            return {
+                ...child,
+                type: 'mdxComponent',
+                content: child.content?.length ? [{ type: 'paragraph', content: child.content }] : undefined,
+            };
+        }
     }
 
     return {
@@ -728,6 +750,7 @@ export async function createVisualSession(
     }
     rememberOriginal(content);
     const approvedOpenings = new Map<number, Set<string>>();
+    const approvedChildren = new Map<number, JSONContent>();
     const newComponents = new Map<number, JSONContent>();
     const fragmentBodies = new Map<string, JSONContent[]>();
     const expandFragments = (node: JSONContent): JSONContent[] => {
@@ -781,7 +804,11 @@ export async function createVisualSession(
     };
     const canonicalAttributes = (node: JSONContent) => {
         const id = node.attrs?.sourceId;
-        const previous = context.blocks.get(id)?.original?.attrs ?? newComponents.get(id)?.attrs;
+        const converted = approvedChildren.get(id);
+        const previous =
+            (converted?.type === node.type ? converted?.attrs : undefined) ??
+            context.blocks.get(id)?.original?.attrs ??
+            newComponents.get(id)?.attrs;
 
         if (!previous) return node.attrs;
         const field = typeof previous.opening === 'string' ? 'opening' : 'raw';
@@ -900,6 +927,42 @@ export async function createVisualSession(
 
             return schema.nodeFromJSON(component).toJSON();
         },
+        addComponentChild(sourceId, doc, apply) {
+            const find = (node: JSONContent): JSONContent | undefined =>
+                node.attrs?.sourceId === sourceId ? node : node.content?.map(find).find(Boolean);
+            const previous = find(doc);
+            const name = previous?.attrs?.label;
+            const raw = previous?.attrs?.raw;
+
+            if (!previous || !previous.attrs?.canHaveChildren || typeof name !== 'string' || typeof raw !== 'string') {
+                throw new Error('Компонент не поддерживает потомков.');
+            }
+            const opening = raw.replace(/\s*\/\s*>$/, '>');
+            const inline = previous.type === 'mdxInline';
+            const next = schema
+                .nodeFromJSON({
+                    type: inline ? 'mdxInlineComponent' : 'mdxComponent',
+                    attrs: {
+                        name,
+                        opening,
+                        closing: `</${name}>`,
+                        sourceId,
+                        displayLabel: previous.attrs.displayLabel,
+                        attributeCount: previous.attrs.attributeCount,
+                    },
+                    content: inline ? [] : [{ type: 'paragraph' }],
+                })
+                .toJSON();
+            const previousApproval = approvedChildren.get(sourceId);
+            approvedChildren.set(sourceId, next);
+            try {
+                apply(next);
+            } catch (error) {
+                if (previousApproval) approvedChildren.set(sourceId, previousApproval);
+                else approvedChildren.delete(sourceId);
+                throw error;
+            }
+        },
         attributeAnchor(sourceId, doc) {
             if (doc) {
                 const current = session.serialize(doc);
@@ -998,10 +1061,37 @@ export async function createVisualSession(
                 ),
             );
 
-            if (JSON.stringify(protectedStructure(json, canonicalAttributes, isNew)) !== protectedOriginal) {
+            const canonicalConversion = (node: JSONContent): JSONContent => {
+                const approved = approvedChildren.get(node.attrs?.sourceId);
+                const originalNode =
+                    context.blocks.get(node.attrs?.sourceId)?.original ?? newComponents.get(node.attrs?.sourceId);
+                const attrs = canonicalAttributes(node);
+                const converted =
+                    approved &&
+                    originalNode &&
+                    node.type === approved.type &&
+                    JSON.stringify(attrs) === JSON.stringify(approved.attrs);
+
+                return {
+                    ...node,
+                    ...(converted ? { type: originalNode.type, attrs: originalNode.attrs } : {}),
+                    content: node.content?.map(canonicalConversion),
+                };
+            };
+
+            if (
+                JSON.stringify(
+                    protectedStructure(
+                        approvedChildren.size ? canonicalConversion(json) : json,
+                        canonicalAttributes,
+                        isNew,
+                    ),
+                ) !== protectedOriginal
+            ) {
                 throw new Error('Компоненты, выражения и комментарии можно изменить в исходном MDX');
             }
             const expected = JSON.stringify(semanticDocument(json));
+            let expectedWithStandaloneJsx: string | undefined;
             let expectedWithExpandedFragments: string | undefined;
             for (const mode of ['preserve', 'markdown', 'jsx'] as const) {
                 const result = serializeVisualDocument(context, content, json, mode);
@@ -1011,6 +1101,8 @@ export async function createVisualSession(
                     const next: JSONContent = candidate.doc.toJSON();
                     const matches =
                         JSON.stringify(semanticDocument(next)) === expected ||
+                        JSON.stringify(semanticDocument(next, true)) ===
+                            (expectedWithStandaloneJsx ??= JSON.stringify(semanticDocument(json, true))) ||
                         (fragments.length &&
                             expandedSemantics(next) === (expectedWithExpandedFragments ??= expandedSemantics(json)));
 
