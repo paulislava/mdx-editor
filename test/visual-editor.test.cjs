@@ -771,11 +771,17 @@ test('component card opens the popup with its boolean attribute', async () => {
         const content = await waitForContent(container);
         const card = content.querySelector('[data-mdx-component-card-label]');
         assert.equal(card.textContent, 'DsplS');
-        assert.equal(card.parentElement.querySelector('[data-mdx-attribute-count]').textContent, '3');
+        const count = card.parentElement.querySelector('[data-mdx-attribute-count]');
+        assert.equal(count.textContent, '3');
+        assert.notEqual(getComputedStyle(count).display, 'none');
         assert.ok(!content.querySelector('[role="checkbox"]'));
         await act(async () => card.click());
         const dialog = document.querySelector('dialog[open]');
         assert.ok(dialog);
+        assert.equal(content.getAttribute('contenteditable'), 'false');
+        assert.equal(count.textContent, '3');
+        assert.notEqual(getComputedStyle(count).display, 'none');
+        assert.notEqual(getComputedStyle(card.parentElement.querySelector('[data-mdx-component-separator]')).display, 'none');
         assert.equal(dialog.querySelector('button[role="checkbox"][aria-label="Флаг: bold"]')?.getAttribute('aria-checked'), 'false');
         assert.deepEqual(changes, []);
     } finally {

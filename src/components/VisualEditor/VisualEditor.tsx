@@ -1077,7 +1077,7 @@ export function VisualEditor({
     const ready = loaded && (loaded.source === value || lastEmitted.current === value);
 
     return (
-        <S.Surface>
+        <S.Surface data-mdx-read-only={readOnly || undefined}>
             {ready ? (
                 <VisualDocument
                     name={name}

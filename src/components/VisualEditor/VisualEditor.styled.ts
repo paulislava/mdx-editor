@@ -269,7 +269,7 @@ export const Surface = styled.div`
         font: 0.85em monospace;
     }
 
-    .tiptap button[data-mdx-component-settings]:hover:not(:disabled) {
+    .tiptap[contenteditable='true'] button[data-mdx-component-settings]:hover:not(:disabled) {
         color: var(--mdx-color);
         background: color-mix(in srgb, var(--mdx-active) 75%, var(--mdx-accent));
     }
@@ -280,7 +280,7 @@ export const Surface = styled.div`
         color: var(--mdx-muted);
     }
 
-    .tiptap[contenteditable='false'] :is(button[data-mdx-component-settings], [data-mdx-component-separator]) {
+    &[data-mdx-read-only] .tiptap :is(button[data-mdx-component-settings], [data-mdx-component-separator]) {
         display: none;
     }
 
