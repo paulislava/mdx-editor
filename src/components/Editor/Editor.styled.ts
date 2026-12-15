@@ -25,7 +25,6 @@ export const Container = styled.div<{ $fullscreen?: boolean }>`
                 top: 0;
                 flex-shrink: 0;
                 padding-top: 12px;
-                padding-inline: 0;
                 background: ${theme.colors?.neutral0 || '#fff'};
 
                 > :first-child [role='tooltip'] {
@@ -196,6 +195,10 @@ export const Buttons = styled.div<{ $aligned?: boolean; $flush?: boolean }>`
     justify-content: space-between;
     align-items: flex-start;
     position: relative;
+
+    [data-mdx-fullscreen] > & {
+        padding-inline: 8px;
+    }
 
     &&& [role='combobox'],
     &&& [data-mdx-toolbar-action] {

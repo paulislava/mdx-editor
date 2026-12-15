@@ -230,6 +230,8 @@ test('fullscreen keeps the same editor instance and puts its control after previ
         assert.equal(layout.paddingRight, '0px');
         assert.equal(layout.paddingBottom, '4px');
         assert.equal(layout.overflowX, 'hidden');
+        const upperToolbar = getComputedStyle(surface.querySelector('[data-mdx-toolbar]'));
+        assert.equal(upperToolbar.paddingInline, '8px');
         assert.equal(getComputedStyle(content).flexGrow, '1');
         assert.equal(getComputedStyle(content).maxHeight, 'none');
         assert.equal(getComputedStyle(surface.querySelector('details')).marginBottom, '0px');
