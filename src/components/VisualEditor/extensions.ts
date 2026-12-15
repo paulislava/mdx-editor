@@ -443,22 +443,33 @@ const parentOutlines = Extension.create({
                     decorations({ doc, selection }) {
                         const { $from, to } = selection;
                         const result: Decoration[] = [];
-                        // A node selection resolves before the selected node. A text cursor resolves inside it.
+                        const isComponent = (node: typeof doc) =>
+                            node.type.name === 'mdxComponent' || node.type.name === 'mdxInlineComponent';
                         let needsCurrent = !(selection instanceof NodeSelection);
+                        let parentLevel = 0;
+
+                        if (selection instanceof NodeSelection && isComponent(selection.node)) {
+                            result.push(
+                                Decoration.node(selection.from, selection.to, { 'data-mdx-active-component': '' }),
+                            );
+                        }
+
                         for (let depth = $from.sharedDepth(to); depth > 0; depth -= 1) {
                             const node = $from.node(depth);
 
-                            if (node.type.name === 'mdxComponent' || node.type.name === 'mdxInlineComponent') {
-                                if (needsCurrent) needsCurrent = false;
-                                else {
-                                    const start = $from.before(depth);
-                                    result.push(
-                                        Decoration.node(start, start + node.nodeSize, {
-                                            'data-mdx-parent-level': String(result.length + 1),
-                                            style: `--mdx-parent-hue: ${hues[result.length % hues.length]}`,
-                                        }),
-                                    );
-                                }
+                            if (isComponent(node)) {
+                                const start = $from.before(depth);
+                                const attrs: Record<string, string> = needsCurrent
+                                    ? { 'data-mdx-active-component': '' }
+                                    : {
+                                          'data-mdx-parent-level': String(parentLevel + 1),
+                                          style: `--mdx-parent-hue: ${hues[parentLevel % hues.length]}`,
+                                      };
+
+                                result.push(Decoration.node(start, start + node.nodeSize, attrs));
+
+                                if (!needsCurrent) parentLevel += 1;
+                                needsCurrent = false;
                             }
                         }
 

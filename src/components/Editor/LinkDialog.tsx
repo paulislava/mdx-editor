@@ -10,12 +10,17 @@ const Form = styled.form`
     display: grid;
     gap: 12px;
 
-    > label {
-        display: grid;
-        gap: 6px;
+    [role='alert'] {
+        color: currentColor;
+        margin: 0;
     }
+`;
 
-    > label > input {
+const UrlField = styled.label`
+    display: grid;
+    gap: 6px;
+
+    > input {
         box-sizing: border-box;
         width: 100%;
         padding: 8px;
@@ -23,11 +28,6 @@ const Form = styled.form`
         background: transparent;
         border: 1px solid #75758c;
         border-radius: 4px;
-    }
-
-    [role='alert'] {
-        color: currentColor;
-        margin: 0;
     }
 `;
 
@@ -121,7 +121,7 @@ export function LinkDialog({ initial, controls, onApply, onClose, onRemove }: Pr
                 }
             }}
         >
-            <label htmlFor={urlId}>
+            <UrlField htmlFor={urlId}>
                 Адрес ссылки
                 {controls?.input?.({
                     id: urlId,
@@ -138,7 +138,7 @@ export function LinkDialog({ initial, controls, onApply, onClose, onRemove }: Pr
                         onChange={(event) => changeHref(event.target.value)}
                     />
                 )}
-            </label>
+            </UrlField>
             {checkbox('Открывать в новой вкладке', newTab, (checked) => {
                 setTargetChanged(true);
                 setNewTab(checked);

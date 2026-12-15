@@ -2,7 +2,9 @@
 import React, { FC, useEffect, useState, useCallback } from 'react';
 import styled, { css } from 'styled-components';
 import { ResizableBox } from 'react-resizable';
+
 import 'react-resizable/css/styles.css';
+import { useNativeFullscreen } from '../../hooks/useNativeFullscreen';
 
 // Иконки в виде SVG компонентов
 const CloseIcon = () => (
@@ -226,11 +228,30 @@ type PopupProps = {
     isOpen: boolean;
     onClose(): void;
     resizable?: boolean;
+    nativeFullscreen?: boolean;
     keys?: string[];
 };
 
-export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, resizable = false }) => {
+export const Popup: FC<PopupProps> = ({
+    children,
+    isOpen,
+    onClose,
+    title,
+    keys,
+    resizable = false,
+    nativeFullscreen = false,
+}) => {
     const [isFullscreen, setIsFullscreen] = useState(false);
+    const restoreWindowSize = useCallback(() => setIsFullscreen(false), []);
+    const { enter: enterNativeFullscreen, exit: exitNativeFullscreen } = useNativeFullscreen(restoreWindowSize);
+    const leaveFullscreen = useCallback(() => {
+        restoreWindowSize();
+        exitNativeFullscreen();
+    }, [exitNativeFullscreen, restoreWindowSize]);
+
+    useEffect(() => {
+        if (!isOpen && nativeFullscreen) leaveFullscreen();
+    }, [isOpen, leaveFullscreen, nativeFullscreen]);
     const [size, setSize] = useState<PopupSize>({
         width: Math.min(800, window.innerWidth * 0.9),
         height: Math.min(600, window.innerHeight * 0.9),
@@ -274,7 +295,8 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
 
                     setWidthInput(String(validWidth));
                     setHeightInput(String(validHeight));
-                    setIsFullscreen(parsed.isFullscreen);
+
+                    if (!nativeFullscreen) setIsFullscreen(parsed.isFullscreen);
 
                     return;
                 } catch (e) {
@@ -282,7 +304,7 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
                 }
             }
         }
-    }, [keys]);
+    }, [keys, nativeFullscreen]);
 
     // Сохранение размеров в localStorage
     useEffect(() => {
@@ -294,10 +316,10 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
             JSON.stringify({
                 width: size.width,
                 height: size.height,
-                isFullscreen,
+                isFullscreen: !nativeFullscreen && isFullscreen,
             }),
         );
-    }, [size, isFullscreen, keys]);
+    }, [size, isFullscreen, keys, nativeFullscreen]);
 
     // Обработчик клика по оверлею
     const handleOverlayClick = useCallback(
@@ -311,8 +333,13 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
 
     // Обработчик переключения полноэкранного режима
     const toggleFullscreen = useCallback(() => {
-        setIsFullscreen((prev) => !prev);
-    }, []);
+        if (isFullscreen) leaveFullscreen();
+        else {
+            setIsFullscreen(true);
+
+            if (nativeFullscreen) enterNativeFullscreen();
+        }
+    }, [enterNativeFullscreen, isFullscreen, leaveFullscreen, nativeFullscreen]);
 
     // Обработчик изменения размера через ресайз
     const handleResize = useCallback(
@@ -375,9 +402,10 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
     // Обработчик клавиши Escape
     useEffect(() => {
         const handleEscape = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                onClose();
-            }
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+
+            if (nativeFullscreen && isFullscreen) leaveFullscreen();
+            else onClose();
         };
 
         if (isOpen) {
@@ -387,7 +415,7 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
         return () => {
             window.removeEventListener('keydown', handleEscape);
         };
-    }, [isOpen, onClose]);
+    }, [isFullscreen, isOpen, leaveFullscreen, nativeFullscreen, onClose]);
 
     const isWindowed = !isFullscreen && !isMobile;
 
@@ -441,11 +469,16 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
 
                 <HeaderRight>
                     {!isMobile && (
-                        <IconButton onClick={toggleFullscreen}>
+                        <IconButton
+                            type="button"
+                            aria-label={isFullscreen ? 'Восстановить размер окна' : `Развернуть ${title.toLowerCase()}`}
+                            aria-pressed={isFullscreen}
+                            onClick={toggleFullscreen}
+                        >
                             {isFullscreen ? <WindowedIcon /> : <FullscreenIcon />}
                         </IconButton>
                     )}
-                    <IconButton onClick={onClose}>
+                    <IconButton type="button" aria-label={`Закрыть ${title.toLowerCase()}`} onClick={onClose}>
                         <CloseIcon />
                     </IconButton>
                 </HeaderRight>
@@ -455,7 +488,7 @@ export const Popup: FC<PopupProps> = ({ children, isOpen, onClose, title, keys, 
     );
 
     return (
-        <Wrapper $visible={isOpen}>
+        <Wrapper $visible={isOpen} role="dialog" aria-label={title}>
             <Overlay onClick={handleOverlayClick} />
             {resizable && isWindowed ? (
                 <StyledResizableBox

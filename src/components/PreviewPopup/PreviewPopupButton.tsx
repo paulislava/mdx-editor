@@ -68,7 +68,7 @@ export const PreviewPopupButton: FC<PreviewPopupButtonProps> = ({ previewUrl, if
                 </BigActionButton>
             </ActionTooltip>
 
-            <Popup isOpen={isOpen} onClose={close} title="Предпросмотр" keys={finalKeys} resizable>
+            <Popup isOpen={isOpen} onClose={close} title="Предпросмотр" keys={finalKeys} resizable nativeFullscreen>
                 <S.Container key={previewUrl} src={previewUrl} ref={iframeRef} />
             </Popup>
         </>

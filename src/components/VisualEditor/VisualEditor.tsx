@@ -11,6 +11,7 @@ import {
 } from '@tiptap/pm/model';
 import type { Extension } from '@codemirror/state';
 import { ReplaceStep } from '@tiptap/pm/transform';
+import type { EditorView } from '@tiptap/pm/view';
 
 import { ActionTooltip } from '../Editor/ActionTooltip';
 import { ActionIcon } from '../Editor/ActionIcon';
@@ -62,7 +63,7 @@ const headingOptions = [
     ...headings.map((value) => ({ value, label: `Заголовок ${value}` })),
 ];
 
-function includesMdxContent({ selection, doc }: EditorState, entireBlock: boolean) {
+function includesMdxContent({ selection, doc }: EditorState, entireBlock: boolean, protectMarkdownAtoms = true) {
     const blockRange = entireBlock ? selection.$from.blockRange(selection.$to) : null;
     const start = blockRange?.start ?? selection.from;
     const end = blockRange?.end ?? selection.to;
@@ -72,13 +73,85 @@ function includesMdxContent({ selection, doc }: EditorState, entireBlock: boolea
         doc.nodesBetween(start, end, (node, position) => {
             if (node.isText || found) return false;
 
-            if (node.isAtom || (node.type.name.startsWith('mdx') && position >= start)) found = true;
+            const protectedMdx = node.type.name.startsWith('mdx') && (node.isAtom || position >= start);
+
+            if (protectedMdx || (protectMarkdownAtoms && node.isAtom)) found = true;
 
             return !found;
         });
     }
 
     return found;
+}
+
+function codeBlockRange({ selection, schema }: EditorState) {
+    if (!(selection instanceof TextSelection)) return null;
+
+    const range = selection.$from.blockRange(selection.$to);
+
+    if (!range || !range.parent.canReplaceWith(range.startIndex, range.endIndex, schema.nodes.codeBlock)) return null;
+
+    for (let index = range.startIndex; index < range.endIndex; index += 1) {
+        const block = range.parent.child(index);
+
+        if (!['paragraph', 'heading'].includes(block.type.name)) return null;
+        for (let child = 0; child < block.childCount; child += 1) {
+            const inline = block.child(child);
+
+            if (!inline.isText && inline.type.name !== 'hardBreak') return null;
+        }
+    }
+
+    return range;
+}
+
+function toggleVisualCodeBlock(editor: TiptapEditor) {
+    if (editor.isActive('codeBlock')) {
+        editor.chain().focus().toggleCodeBlock().run();
+
+        return;
+    }
+
+    const { state } = editor;
+    const range = codeBlockRange(state);
+
+    if (!range) return;
+
+    const lines: string[] = [];
+    for (let index = range.startIndex; index < range.endIndex; index += 1) {
+        const block = range.parent.child(index);
+        lines.push(block.textBetween(0, block.content.size, '', '\n'));
+    }
+
+    const text = lines.join('\n');
+    const codeBlock = state.schema.nodes.codeBlock.create(null, text ? state.schema.text(text) : undefined);
+    const transaction = state.tr.replaceWith(range.start, range.end, codeBlock);
+    const start = range.start + 1;
+    const head = start + (state.selection.empty ? state.selection.$from.parentOffset : text.length);
+    transaction.setSelection(TextSelection.create(transaction.doc, state.selection.empty ? head : start, head));
+    editor.view.dispatch(closeHistory(transaction.scrollIntoView()));
+    editor.view.focus();
+}
+
+function moveAfterCodeBlock(view: EditorView, end: number) {
+    const { state } = view;
+    const after = state.doc.resolve(end);
+    const { nodeAfter } = after;
+    const transaction = state.tr;
+
+    if (!nodeAfter?.isTextblock || nodeAfter.type.spec.code) {
+        const { paragraph } = state.schema.nodes;
+        const index = after.index();
+
+        if (!after.parent.canReplaceWith(index, index, paragraph)) return false;
+        transaction.insert(end, paragraph.create());
+    }
+
+    transaction.setSelection(TextSelection.create(transaction.doc, end + 1)).scrollIntoView();
+    view.dispatch(transaction);
+    view.focus();
+
+    return true;
 }
 
 function selectedCode({ doc, selection }: EditorState) {
@@ -208,6 +281,7 @@ function VisualToolbar({
             blockquote: current.isActive('blockquote'),
             code: current.isActive('code'),
             codeBlock: current.isActive('codeBlock'),
+            canInsertCodeBlock: Boolean(codeBlockRange(current.state)),
             canInsertCode: Boolean(selectedCode(current.state).trim()),
             hasComponent: Boolean(selectedComponent(current.state)),
             removeCardLabel: removeCardLabel(current.state),
@@ -420,8 +494,8 @@ function VisualToolbar({
                     'codeBlock',
                     'Блок кода',
                     state.codeBlock,
-                    () => editor.chain().focus().toggleCodeBlock().run(),
-                    state.protectedBlock,
+                    () => toggleVisualCodeBlock(editor),
+                    !state.codeBlock && !state.canInsertCodeBlock,
                 )}
                 <ActionTooltip text="Вставить как код">
                     <button
@@ -547,8 +621,27 @@ function VisualDocument({
                     ...(labelId ? { 'aria-labelledby': labelId } : { 'aria-label': 'Содержимое MDX' }),
                 },
                 handleDOMEvents: {
+                    click: (view, event) => {
+                        if (
+                            !view.editable ||
+                            !(event.target instanceof HTMLElement) ||
+                            event.target.tagName !== 'PRE'
+                        ) {
+                            return false;
+                        }
+
+                        const position = view.state.doc.resolve(view.posAtDOM(event.target, 0));
+
+                        if (!position.parent.type.spec.code || !moveAfterCodeBlock(view, position.after())) {
+                            return false;
+                        }
+
+                        event.preventDefault();
+
+                        return true;
+                    },
                     cut: (view, event) => {
-                        if (!includesMdxContent(view.state, false)) return false;
+                        if (!includesMdxContent(view.state, false, false)) return false;
                         event.preventDefault();
                         setError('Вырезать компоненты и выражения MDX можно в режиме кода.');
 
@@ -563,11 +656,22 @@ function VisualDocument({
                         event.ctrlKey ||
                         event.metaKey ||
                         event.shiftKey ||
-                        !['Backspace', 'Delete'].includes(event.key)
+                        !['Backspace', 'Delete', 'ArrowRight'].includes(event.key)
                     ) {
                         return false;
                     }
                     const { selection, doc } = view.state;
+
+                    if (event.key === 'ArrowRight') {
+                        const { $head } = selection;
+
+                        return (
+                            selection.empty &&
+                            Boolean($head.parent.type.spec.code) &&
+                            $head.parentOffset === $head.parent.content.size &&
+                            moveAfterCodeBlock(view, $head.after())
+                        );
+                    }
                     const transaction = view.state.tr;
 
                     if (selection instanceof NodeSelection && componentOpening(selection.node)) {

@@ -21,6 +21,7 @@ import { CHILDREN_PROP, STYLE_TAG } from '../../constants';
 import { FragmentsPopupButton } from '../FragmentsPopup/FragmentsPopupButton';
 import { PreviewPopupButton } from '../PreviewPopup/PreviewPopupButton';
 import { useMdxRenderLinter } from '../../hooks/useMdxRenderLinter';
+import { useNativeFullscreen } from '../../hooks/useNativeFullscreen';
 import { VisualEditor } from '../VisualEditor/VisualEditor';
 
 import { ActionTooltip } from './ActionTooltip';
@@ -73,6 +74,19 @@ const EditorInner: FC<EditorProps> = ({
     const ref = useRef<ReactCodeMirrorRef>(null);
     const previewRef = useRef<HTMLIFrameElement>(null);
     const [fullscreen, setFullscreen] = useState(false);
+    const restoreEditorSize = useCallback(() => setFullscreen(false), []);
+    const { enter: enterNativeFullscreen, exit: exitNativeFullscreen } = useNativeFullscreen(restoreEditorSize);
+    const closeFullscreen = useCallback(() => {
+        restoreEditorSize();
+        exitNativeFullscreen();
+    }, [exitNativeFullscreen, restoreEditorSize]);
+    const toggleFullscreen = () => {
+        if (fullscreen) closeFullscreen();
+        else {
+            setFullscreen(true);
+            enterNativeFullscreen();
+        }
+    };
     useEffect(() => {
         if (!fullscreen) return undefined;
         const handleEscape = (event: KeyboardEvent) => {
@@ -81,12 +95,12 @@ const EditorInner: FC<EditorProps> = ({
             if (event.target instanceof Element && event.target.closest('dialog, [role="dialog"], [role="listbox"]')) {
                 return;
             }
-            setFullscreen(false);
+            closeFullscreen();
         };
         document.addEventListener('keydown', handleEscape);
 
         return () => document.removeEventListener('keydown', handleEscape);
-    }, [fullscreen]);
+    }, [fullscreen, closeFullscreen]);
     const [visualMode, setVisualMode] = useState<boolean>();
     const [isOpeningVisual, setIsOpeningVisual] = useState(false);
     const visualOpening = useRef<object | null>(null);
@@ -775,7 +789,7 @@ const EditorInner: FC<EditorProps> = ({
                             type="button"
                             aria-label={fullscreenLabel}
                             aria-pressed={fullscreen}
-                            onClick={() => setFullscreen((active) => !active)}
+                            onClick={toggleFullscreen}
                             $compact
                         >
                             <ActionIcon name={fullscreen ? 'exitFullscreen' : 'fullscreen'} />

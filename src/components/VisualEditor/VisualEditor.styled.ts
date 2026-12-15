@@ -190,6 +190,10 @@ export const Surface = styled.div`
         border-color: color-mix(in srgb, var(--mdx-border) 50%, hsl(var(--mdx-parent-hue) 55% 55%));
     }
 
+    .tiptap:focus-within [data-mdx-active-component]:not([data-mdx-collapsed]) {
+        border-color: var(--mdx-accent);
+    }
+
     .tiptap div[data-mdx-component] {
         margin-block: 0.5em;
     }
@@ -322,6 +326,10 @@ export const Surface = styled.div`
     .tiptap :is([data-mdx-component], [data-mdx-component-card]).ProseMirror-selectednode {
         background: var(--mdx-active);
         outline: 1px solid var(--mdx-accent);
+    }
+
+    .tiptap:focus-within [data-mdx-active-component].ProseMirror-selectednode:not([data-mdx-collapsed]) {
+        outline: none;
     }
 
     .tiptap [data-mdx-component-card] {

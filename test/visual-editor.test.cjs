@@ -246,6 +246,91 @@ test('fullscreen keeps the same editor instance and puts its control after previ
     }
 });
 
+test('the editor and preview request native fullscreen and restore their windowed layouts', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const page = document.documentElement;
+    const previousWidth = window.innerWidth;
+    window.innerWidth = 1920;
+    let nativeElement = null;
+    let requests = 0;
+    let exits = 0;
+    const change = (element) => {
+        nativeElement = element;
+        document.dispatchEvent(new window.Event('fullscreenchange'));
+    };
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => nativeElement });
+    page.requestFullscreen = async () => {
+        requests += 1;
+        change(page);
+    };
+    document.exitFullscreen = async () => {
+        exits += 1;
+        change(null);
+    };
+
+    const button = (label) => container.querySelector(`button[aria-label="${label}"]`);
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '# Заголовок', visualModeEnabled: true, defaultVisualMode: true,
+            previewUrl: '/storybook', onChange() {},
+        })));
+        const content = await waitForContent(container);
+        await act(async () => button('Полноэкранный режим').click());
+        assert.equal(requests, 1);
+        assert.equal(document.fullscreenElement === page, true);
+        await act(async () => button('Предпросмотр').click());
+        await act(async () => button('Развернуть предпросмотр').click());
+        assert.equal(requests, 1);
+        await act(async () => button('Закрыть предпросмотр').click());
+        assert.equal(exits, 0);
+        assert.equal(document.fullscreenElement === page, true);
+        await act(async () => change(null));
+        assert.equal(container.querySelector('[data-mdx-fullscreen]'), null);
+        assert.equal(container.querySelector('[data-mdx-visual-content]') === content, true);
+        await act(async () => button('Предпросмотр').click());
+        await act(async () => button('Развернуть предпросмотр').click());
+        assert.equal(requests, 2);
+        await act(async () => change(null));
+        assert.ok(button('Развернуть предпросмотр'));
+        assert.equal(button('Предпросмотр').getAttribute('aria-expanded'), 'true');
+        await act(async () => button('Развернуть предпросмотр').click());
+        await act(async () => button('Закрыть предпросмотр').click());
+        assert.equal(exits, 1);
+        assert.equal(document.fullscreenElement, null);
+
+        let finishRequest;
+        page.requestFullscreen = () => new Promise((resolve) => {
+            requests += 1;
+            finishRequest = () => {
+                change(page);
+                resolve();
+            };
+        });
+        await act(async () => button('Полноэкранный режим').click());
+        await act(async () => button('Выйти из полноэкранного режима').click());
+        await act(async () => button('Полноэкранный режим').click());
+        await act(async () => button('Предпросмотр').click());
+        await act(async () => button('Развернуть предпросмотр').click());
+        assert.equal(requests, 4);
+        await act(async () => finishRequest());
+        await act(async () => button('Закрыть предпросмотр').click());
+        assert.equal(exits, 1);
+        assert.equal(document.fullscreenElement === page, true);
+        await act(async () => button('Выйти из полноэкранного режима').click());
+        assert.equal(exits, 2);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        delete document.fullscreenElement;
+        delete page.requestFullscreen;
+        delete document.exitFullscreen;
+        window.innerWidth = previousWidth;
+        localStorage.removeItem('popup_preview');
+    }
+});
+
 test('the errors toolbar opens diagnostics and can fix one or all errors', async () => {
     const container = document.createElement('div');
     document.body.append(container);
@@ -366,6 +451,11 @@ test('the link dialog saves flags in MDX and restores them when reopening the li
         assert.equal(dialog.querySelector('[role="tooltip"]').textContent, 'nofollow, noopener');
         const checkbox = dialog.querySelector('[aria-label="Внешняя ссылка"]');
         assert.equal(document.getElementById(checkbox.getAttribute('aria-describedby')).textContent, 'nofollow, noopener');
+        for (const name of ['Открывать в новой вкладке', 'Внешняя ссылка']) {
+            const label = dialog.querySelector(`[aria-label="${name}"]`).closest('label');
+            assert.equal(getComputedStyle(label).display, 'inline-flex');
+            assert.equal(getComputedStyle(label).alignItems, 'center');
+        }
         await act(async () => dialog.querySelector('button[type="submit"]').click());
         assert.equal(changes.at(-1), 'До <a href="/page" target="_blank" rel="nofollow noopener">текст</a> после.');
         assert.equal(document.querySelector('dialog[open]'), null);
@@ -716,6 +806,116 @@ test('visual toolbar renders accessible icons and accepts an application heading
             assert.ok(button?.querySelector('svg'), name);
             assert.ok(document.getElementById(button.getAttribute('aria-describedby'))?.textContent.startsWith(name));
             assert.equal(button.textContent.trim(), '');
+        }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('cutting a link with a line break keeps it in the clipboard and can paste it back', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = 'До <a href="/page" target="_blank" rel="noopener">моя ссылка</a>\\\nпосле';
+    const changes = [];
+    const clipboard = new Map();
+    const transfer = { clearData: () => clipboard.clear(), setData: (k, v) => clipboard.set(k, v), getData: k => clipboard.get(k) ?? '' };
+    const fire = (content, type) => {
+        const event = new window.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: transfer });
+        content.dispatchEvent(event);
+    };
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        let from, to;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === 'моя ссылка') from = pos;
+            if (node.type.name === 'hardBreak') to = pos + node.nodeSize;
+        });
+        await act(async () => editor.commands.setTextSelection({ from, to }));
+        await act(async () => fire(content, 'cut'));
+        const copiedLink = new DOMParser().parseFromString(clipboard.get('text/html') ?? '', 'text/html').querySelector('a');
+        assert.equal(copiedLink?.textContent, 'моя ссылка');
+        assert.equal(copiedLink?.getAttribute('href'), '/page');
+        assert.equal(copiedLink?.getAttribute('target'), '_blank');
+        assert.equal(copiedLink?.getAttribute('rel'), 'noopener');
+        assert.equal(content.querySelector('a'), null);
+        assert.equal(document.querySelector('dialog[open]'), null);
+        await act(async () => fire(content, 'paste'));
+        assert.equal(content.querySelector('a')?.getAttribute('href'), '/page');
+        assert.equal(content.querySelector('a')?.getAttribute('target'), '_blank');
+        assert.ok(changes.length >= 2);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('a click on the code block margin and ArrowRight move the cursor to the following paragraph', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: '```js\nconst n = 1;\n```', visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const endOfCode = editor.state.doc.firstChild.nodeSize - 1;
+        await act(async () => editor.commands.setTextSelection(endOfCode));
+        await act(async () => content.dispatchEvent(new window.KeyboardEvent('keydown', {
+            key: 'ArrowRight', bubbles: true, cancelable: true,
+        })));
+        assert.equal(editor.state.selection.$from.parent.type.name, 'paragraph');
+        await act(async () => editor.commands.setTextSelection(endOfCode));
+        await act(async () => content.querySelector('pre').dispatchEvent(new window.MouseEvent('click', {
+            bubbles: true, cancelable: true,
+        })));
+        assert.equal(editor.state.selection.$from.parent.type.name, 'paragraph');
+        await act(async () => editor.commands.insertContent('После кода'));
+        assert.match(changes.at(-1), /```js\nconst n = 1;\n```\n\nПосле кода/);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('the code block tool preserves line breaks and groups selected text into one fenced block', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        for (const separator of ['\\\n', '\n\n']) {
+            const changed = [];
+            const source = ['До блока', '', `Кусок кода${separator}Много строк`, '', 'После блока'].join('\n');
+            await act(async () => root.render(React.createElement(Editor, {
+                key: separator,
+                name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+                onChange: ({ target }) => changed.push(target.value),
+            })));
+            const content = await waitForContent(container);
+            const editor = content.editor;
+            let from, to;
+            editor.state.doc.descendants((node, pos) => {
+                if (node.text === 'Кусок кода') from = pos;
+                if (node.text === 'Много строк') to = pos + node.nodeSize;
+            });
+            await act(async () => editor.commands.setTextSelection({ from, to }));
+            const button = container.querySelector('button[aria-label="Блок кода"]');
+            assert.equal(button.disabled, false, 'Блок кода доступен для выделения с переносами');
+            await act(async () => button.click());
+            assert.deepEqual([...content.querySelectorAll('pre code')].map(node => node.textContent), ['Кусок кода\nМного строк']);
+            assert.ok(changed.at(-1)?.includes('До блока\n\n```\nКусок кода\nМного строк\n```\n\nПосле блока'));
+            await act(async () => container.querySelector('button[aria-label="Отменить"]').click());
+            assert.equal(changed.at(-1), source);
         }
     } finally {
         await act(async () => root.unmount());
@@ -1219,7 +1419,7 @@ test('settings buttons open the correct nested or inline component without foldi
     }
 });
 
-test('only the parents of the focused JSX component have colored outlines', async () => {
+test('the active JSX component and its parents are marked, with siblings excluded', async () => {
     const source = '<Grid>\n\n<Cell>\n\n<Banner>Данные</Banner>\n\n</Cell>\n\n<Cell>Сосед</Cell>\n\n</Grid>';
     const container = document.createElement('div');
     document.body.append(container);
@@ -1235,6 +1435,19 @@ test('only the parents of the focused JSX component have colored outlines', asyn
         let bannerText;
         editor.state.doc.descendants((node, pos) => { if (node.text === 'Данные') bannerText = pos + 1; });
         await act(async () => editor.commands.setTextSelection(bannerText));
+        assert.deepEqual(groups.map((group) => group.getAttribute('data-mdx-parent-level')), ['2', '1', null, null]);
+        assert.deepEqual(groups.map((group) => group.hasAttribute('data-mdx-active-component')), [false, false, true, false]);
+        let siblingText;
+        let bannerPosition;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === 'Сосед') siblingText = pos + 1;
+            if (node.attrs.name === 'Banner') bannerPosition = pos;
+        });
+        await act(async () => editor.commands.setTextSelection(siblingText));
+        assert.deepEqual(groups.map((group) => group.hasAttribute('data-mdx-active-component')), [false, false, false, true]);
+        assert.deepEqual(groups.map((group) => group.getAttribute('data-mdx-parent-level')), ['1', null, null, null]);
+        await act(async () => editor.commands.setNodeSelection(bannerPosition));
+        assert.deepEqual(groups.map((group) => group.hasAttribute('data-mdx-active-component')), [false, false, true, false]);
         assert.deepEqual(groups.map((group) => group.getAttribute('data-mdx-parent-level')), ['2', '1', null, null]);
     } finally {
         await act(async () => root.unmount());
