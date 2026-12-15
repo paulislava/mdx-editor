@@ -923,6 +923,42 @@ test('the code block tool preserves line breaks and groups selected text into on
     }
 });
 
+test('JSX headings show their semantic level and lock the Markdown style control', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const source = '<Cell>\n\n<h2 className="title">Заголовок JSX</h2>\n\n</Cell>\n\nОбычный абзац';
+    const changes = [];
+    try {
+        await act(async () => root.render(React.createElement(Editor, {
+            name: 'MDX', value: source, visualModeEnabled: true, defaultVisualMode: true,
+            onChange: ({ target }) => changes.push(target.value),
+        })));
+        const content = await waitForContent(container);
+        const editor = content.editor;
+        const heading = content.querySelector('[role="heading"][aria-level="2"]');
+        assert.equal(heading?.textContent, 'Заголовок JSX');
+        assert.equal(getComputedStyle(heading).fontSize, '1.65em');
+        const style = container.querySelector('select[aria-label="Стиль текста"]');
+        let jsxPosition, paragraphPosition;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === 'Заголовок JSX') jsxPosition = pos + 1;
+            if (node.text === 'Обычный абзац') paragraphPosition = pos + 1;
+        });
+        await act(async () => editor.commands.setTextSelection(jsxPosition));
+        assert.equal(style.value, '2');
+        assert.equal(style.disabled, true);
+        await act(async () => editor.commands.insertContent('X'));
+        assert.match(changes.at(-1), /<h2 className="title">ЗXаголовок JSX<\/h2>/);
+        await act(async () => editor.commands.setTextSelection(paragraphPosition + 1));
+        assert.equal(style.value, '0');
+        assert.equal(style.disabled, false);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('visual component attributes can be opened and only their opening tag is edited', async () => {
     const container = document.createElement('div');
     document.body.append(container);

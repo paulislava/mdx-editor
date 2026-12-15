@@ -97,6 +97,10 @@ function componentSettings(name: string, count: number): DOMOutputSpec {
     ];
 }
 
+export function jsxHeadingLevel(name: unknown) {
+    return typeof name === 'string' && /^h[1-6]$/.test(name) ? Number(name[1]) : undefined;
+}
+
 function component(inline: boolean) {
     return Node.create({
         name: inline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -142,6 +146,15 @@ function component(inline: boolean) {
                 let expanded = true;
                 const render = () => {
                     const name = currentNode.attrs.name || '…';
+                    const headingLevel = jsxHeadingLevel(name);
+
+                    if (headingLevel) {
+                        contentDOM.setAttribute('role', 'heading');
+                        contentDOM.setAttribute('aria-level', String(headingLevel));
+                    } else {
+                        contentDOM.removeAttribute('role');
+                        contentDOM.removeAttribute('aria-level');
+                    }
                     const description = currentNode.attrs.displayLabel;
                     const card = currentNode.attrs.componentCard;
                     const label = description || name;
@@ -245,7 +258,8 @@ function component(inline: boolean) {
                         mutation.target === header ||
                         header.contains(mutation.target) ||
                         (mutation.type === 'attributes' &&
-                            ((mutation.target === contentDOM && mutation.attributeName === 'hidden') ||
+                            ((mutation.target === contentDOM &&
+                                ['hidden', 'role', 'aria-level'].includes(mutation.attributeName ?? '')) ||
                                 (mutation.target === dom &&
                                     ['data-mdx-collapsed', 'data-mdx-multiline', 'data-mdx-component-card'].includes(
                                         mutation.attributeName ?? '',

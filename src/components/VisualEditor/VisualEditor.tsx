@@ -23,7 +23,7 @@ import { LinkDialog } from '../Editor/LinkDialog';
 import { createSourceLinkEdit, type LinkAttributes, type LinkEdit } from '../Editor/linkSource';
 
 import { createVisualSession } from './model';
-import { visualExtensions } from './extensions';
+import { jsxHeadingLevel, visualExtensions } from './extensions';
 import { createAttributeDraft, type AttributeDraft } from './attributeSource';
 import { VisualAttributesEditor } from './VisualAttributesEditor';
 import { ComponentPicker } from './ComponentPicker';
@@ -240,6 +240,22 @@ function selectedComponent({ selection }: EditorState, name?: string) {
     return { node, opening, position, sourceId };
 }
 
+function selectedJsxHeading({ selection }: EditorState) {
+    const selectedLevel = selection instanceof NodeSelection ? jsxHeadingLevel(selection.node.attrs.name) : undefined;
+
+    if (selectedLevel) return selectedLevel;
+
+    for (const position of [selection.$from, selection.$to]) {
+        for (let { depth } = position; depth > 0; depth -= 1) {
+            const level = jsxHeadingLevel(position.node(depth).attrs.name);
+
+            if (level) return level;
+        }
+    }
+
+    return undefined;
+}
+
 function VisualToolbar({
     editor,
     readOnly,
@@ -270,6 +286,7 @@ function VisualToolbar({
         editor,
         selector: ({ editor: current }) => ({
             heading: headings.find((level) => current.isActive('heading', { level })) ?? 0,
+            jsxHeading: selectedJsxHeading(current.state),
             bold: current.isActive('bold'),
             italic: current.isActive('italic'),
             underline: current.isActive('underline'),
@@ -340,8 +357,10 @@ function VisualToolbar({
         return () => content.removeEventListener('keydown', handleKey);
     }, [editor, readOnly, startLink, state.codeBlock]);
 
+    const headingValue = state.jsxHeading ?? state.heading;
+    const headingDisabled = readOnly || state.jsxHeading !== undefined;
     const setHeading = (value: number) => {
-        if (readOnly) return;
+        if (headingDisabled) return;
         const level = headings.find((heading) => heading === value);
 
         if (level) editor.chain().focus().setHeading({ level }).run();
@@ -410,21 +429,21 @@ function VisualToolbar({
                 </ActionTooltip>
                 {renderHeadingSelect ? (
                     renderHeadingSelect({
-                        value: state.heading,
+                        value: headingValue,
                         options: headingOptions,
-                        disabled: readOnly,
+                        disabled: headingDisabled,
                         onChange: setHeading,
                     })
                 ) : (
                     <select
                         aria-label="Стиль текста"
-                        value={state.heading}
-                        disabled={readOnly}
+                        value={headingValue}
+                        disabled={headingDisabled}
                         onChange={(event) => setHeading(Number(event.currentTarget.value))}
                     >
                         {headingOptions.map(({ value, label }) => (
                             <option key={value} value={value}>
-                                {state.heading === value ? '✓ ' : ''}
+                                {headingValue === value ? '✓ ' : ''}
                                 {label}
                             </option>
                         ))}

@@ -93,33 +93,37 @@ export const Surface = styled.div`
         margin-block: 0.55em;
     }
 
-    .tiptap h1 {
+    .tiptap :is(h1, [data-mdx-component-content][aria-level='1']) {
         font-size: 2em;
     }
 
-    .tiptap h2 {
+    .tiptap :is(h2, [data-mdx-component-content][aria-level='2']) {
         font-size: 1.65em;
     }
 
-    .tiptap h3 {
+    .tiptap :is(h3, [data-mdx-component-content][aria-level='3']) {
         font-size: 1.4em;
     }
 
-    .tiptap h4 {
+    .tiptap :is(h4, [data-mdx-component-content][aria-level='4']) {
         font-size: 1.25em;
     }
 
-    .tiptap h5 {
+    .tiptap :is(h5, [data-mdx-component-content][aria-level='5']) {
         font-size: 1.1em;
     }
 
-    .tiptap h6 {
+    .tiptap :is(h6, [data-mdx-component-content][aria-level='6']) {
         font-size: 1em;
     }
 
     .tiptap :is(h1, h2, h3, h4, h5, h6) {
         font-weight: bold;
         margin-block: 0.8em 0.4em;
+    }
+
+    .tiptap [data-mdx-component-content][role='heading'] {
+        font-weight: bold;
     }
 
     .tiptap > :first-child {
