@@ -620,10 +620,13 @@ test('attribute form uses source order and appends new fields in selection order
 test('CSS attributes use one CSS editor and save formatted values in their original MDX representation', async () => {
     const cases = [
         {
-            source: '<ResponsiveStyle S=".old{color:red}" M=".large{color:blue}" />',
-            fields: { S: '.old{color:red}', M: '.large{color:blue}' },
+            source: '<ResponsiveStyle S=".old{&#10;color:red}" M=".large{color:blue}" />',
+            fields: { S: '.old{\ncolor:red}', M: '.large{color:blue}' },
             edit: ['S', '.new{color:green}'],
-            verify: output => assert.match(output, /S="\.new \{&#10;  color: green;&#10;\}"/),
+            verify: output => {
+                assert.doesNotMatch(output, /&#(?:10|13);/);
+                assert.match(output, /S="\.new \{\r?\n +color: green;\r?\n\s*\}"/);
+            },
         },
         {
             source: '<Card style={{ marginTop: 12, color: "red" }} />',

@@ -265,8 +265,11 @@ export function javascriptAttributeValue(field: AttributeField): string {
     return source;
 }
 
-export function quoteAttributeString(value: string): string {
-    return `"${value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/\r/g, '&#13;').replace(/\n/g, '&#10;')}"`;
+export function quoteAttributeString(value: string, preserveLineBreaks = false): string {
+    const escaped = value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const text = preserveLineBreaks ? escaped : escaped.replace(/\r/g, '&#13;').replace(/\n/g, '&#10;');
+
+    return `"${text}"`;
 }
 
 export async function encodeJavascriptAttributeValue(input: string): Promise<string> {

@@ -714,7 +714,7 @@ export function VisualAttributesEditor({
                 } catch (failure) {
                     if (!forPreview) throw failure;
 
-                    return quoteAttributeString(raw);
+                    return quoteAttributeString(raw, true);
                 }
             };
             const currentFields = await readAttributeFields(opening, attributeDefinitions ?? []);

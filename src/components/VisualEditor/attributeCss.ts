@@ -56,7 +56,9 @@ export async function formatCssAttribute(tag: string, field: AttributeField | un
     if (!text) return '';
 
     if (typeof field?.value === 'string' || (tag === STYLE_TAG && !styleObject(field))) {
-        return quoteAttributeString((await formatCss(text)).trimEnd());
+        const formatted = await formatCss(text).catch(() => text);
+
+        return quoteAttributeString(formatted.trimEnd(), true);
     }
 
     const formatted = await formatCss(`x {\n${text}\n}`);
