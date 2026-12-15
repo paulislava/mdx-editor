@@ -717,12 +717,12 @@ export async function createVisualSession(
                 const children: ProseMirrorNode[] = [];
                 node.forEach((child) => children.push(register(child)));
 
-                if (node.isText) {
-                    return node.mark(node.marks.filter((mark) => mark.type.name !== 'mdxSource'));
-                }
+                const marks = node.marks.filter((mark) => mark.type.name !== 'mdxSource');
+
+                if (node.isText) return node.mark(marks);
 
                 const sourceId = protectedTypes.has(node.type.name) ? -newComponents.size - 1 : null;
-                const copy = node.type.create({ ...node.attrs, sourceId }, children, node.marks);
+                const copy = node.type.create({ ...node.attrs, sourceId }, children, marks);
 
                 if (sourceId !== null) {
                     newComponents.set(sourceId, copy.toJSON());
