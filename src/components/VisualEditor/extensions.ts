@@ -5,7 +5,9 @@ import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import { DOMSerializer, type DOMOutputSpec, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type NodeViewConstructor } from '@tiptap/pm/view';
 
-import { updateComponentCommentLabels, visitComponentCommentLabels } from './componentLabels';
+import { commentIconPath } from '../Editor/commentIcon';
+
+import { mdxCommentBody, updateComponentCommentLabels, visitComponentCommentLabels } from './componentLabels';
 
 const source = Extension.create({
     name: 'mdxSourceRanges',
@@ -413,6 +415,49 @@ function opaque(inline: boolean) {
         inline,
         atom: true,
         isolating: true,
+        addNodeView() {
+            return ({ node, editor }) => {
+                if (node.attrs.label !== 'Комментарий MDX') return null;
+                const dom = DOMSerializer.fromSchema(editor.view.state.schema).serializeNode(node) as HTMLElement;
+                const text = dom.querySelector<HTMLElement>('[data-mdx-comment-text]');
+                const button = dom.querySelector<HTMLButtonElement>('[data-mdx-comment-toggle]');
+                const measure = () => {
+                    if (!text || !button) return;
+                    const expanded = dom.dataset.expanded === 'true';
+                    const style = getComputedStyle(text);
+                    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4 || 16;
+                    button.hidden = !(
+                        text.scrollHeight > lineHeight * 2 + 1 ||
+                        (text.textContent?.split('\n').length ?? 0) > 2 ||
+                        expanded
+                    );
+                };
+                button?.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const expanded = dom.dataset.expanded !== 'true';
+                    dom.dataset.expanded = String(expanded);
+                    button.setAttribute('aria-expanded', String(expanded));
+                    const label = expanded ? 'Свернуть комментарий' : 'Развернуть комментарий';
+                    button.setAttribute('aria-label', label);
+                    button.title = label;
+                    measure();
+                });
+                const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+
+                if (text) observer?.observe(text);
+                measure();
+
+                return {
+                    dom,
+                    ignoreMutation: () => true,
+                    stopEvent: (event: Event) => event.target instanceof Element && !!button?.contains(event.target),
+                    selectNode: () => dom.classList.add('ProseMirror-selectednode'),
+                    deselectNode: () => dom.classList.remove('ProseMirror-selectednode'),
+                    destroy: () => observer?.disconnect(),
+                };
+            };
+        },
         addAttributes: () => ({
             raw: { default: '', rendered: false },
             label: { default: 'MDX', rendered: false },
@@ -424,7 +469,83 @@ function opaque(inline: boolean) {
             imagePreview: { default: null, rendered: false },
         }),
         renderHTML: ({ node }) => {
-            const attrs = { 'data-mdx-opaque': '', contenteditable: 'false', title: node.attrs.raw };
+            const { label: nodeLabel, raw } = node.attrs;
+            const title = nodeLabel === 'Комментарий MDX' ? 'Этот комментарий не отображается на сайте' : raw;
+            const attrs = { 'data-mdx-opaque': '', contenteditable: 'false', title };
+
+            if (nodeLabel === 'Комментарий MDX') {
+                const body = mdxCommentBody(raw)?.trim() ?? '';
+                const icon: DOMOutputSpec = [
+                    'http://www.w3.org/2000/svg svg',
+                    { viewBox: '0 0 24 24', width: '18', height: '18', fill: 'none', 'aria-hidden': 'true' },
+                    [
+                        'http://www.w3.org/2000/svg path',
+                        {
+                            d: commentIconPath,
+                            stroke: 'currentColor',
+                            'stroke-width': '1.75',
+                            'stroke-linecap': 'round',
+                            'stroke-linejoin': 'round',
+                        },
+                    ],
+                ];
+
+                return [
+                    inline ? 'span' : 'div',
+                    { ...attrs, 'data-mdx-comment': '', 'data-expanded': 'false' },
+                    icon,
+                    ['span', { 'data-mdx-comment-text': '' }, body],
+
+                    [
+                        'button',
+                        {
+                            type: 'button',
+                            'data-mdx-comment-toggle': '',
+                            'aria-expanded': 'false',
+                            'aria-label': 'Развернуть комментарий',
+                            title: 'Развернуть комментарий',
+                            hidden: '',
+                        },
+                        [
+                            'http://www.w3.org/2000/svg svg',
+                            { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', 'aria-hidden': 'true' },
+                            [
+                                'http://www.w3.org/2000/svg path',
+                                {
+                                    d: 'm6 9 6 6 6-6',
+                                    stroke: 'currentColor',
+                                    'stroke-width': 2,
+                                    'stroke-linecap': 'round',
+                                    'stroke-linejoin': 'round',
+                                },
+                            ],
+                        ],
+                    ],
+                    [
+                        'button',
+                        {
+                            type: 'button',
+                            'data-mdx-comment-edit': '',
+                            'aria-label': 'Редактировать комментарий',
+                            title: 'Редактировать комментарий',
+                        },
+                        [
+                            'http://www.w3.org/2000/svg svg',
+                            { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', 'aria-hidden': 'true' },
+                            [
+                                'http://www.w3.org/2000/svg path',
+                                {
+                                    d: 'M4 20h4L19 9l-4-4L4 16v4z M13 7l4 4',
+                                    stroke: 'currentColor',
+                                    'stroke-width': 2,
+                                    'stroke-linecap': 'round',
+                                    'stroke-linejoin': 'round',
+                                },
+                            ],
+                        ],
+                    ],
+                ];
+            }
 
             if (!node.attrs.componentCard) return [inline ? 'span' : 'div', attrs, node.attrs.label];
 

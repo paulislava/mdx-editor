@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import type { Extension } from '@codemirror/state';
 import { EditorView, keymap, tooltips } from '@codemirror/view';
 import { autocompletion, startCompletion } from '@codemirror/autocomplete';
+import { history, historyKeymap, isolateHistory, standardKeymap } from '@codemirror/commands';
 import { linter } from '@codemirror/lint';
 import { defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
 import { javascriptLanguage } from '@codemirror/lang-javascript';
 import styled, { css } from 'styled-components';
 
+import { displayName, GRAPHQL_TYPENAME } from '../../utils/componentManifest';
 import type {
     AddAttributeProps,
     AttributeApplyProps,
@@ -22,14 +24,15 @@ import { ActionTooltip } from '../Editor/ActionTooltip';
 import { EditorDialog } from '../Editor/EditorErrorDialog';
 import { CodeMirror } from '../Editor/Editor.styled';
 import { STYLE_TAG } from '../../constants';
-import { GRAPHQL_TYPENAME } from '../../utils/componentManifest';
-import { formatJsx } from '../../utils/formatMdx';
+import { formatCss, formatJsx } from '../../utils/formatMdx';
 import { getMdxErrors } from '../../utils/mdxErrors';
 
 import type { AttributeDraft } from './attributeSource';
 import {
+    cssAttributeDiagnostics,
     cssAttributeLanguage,
     cssDeclarationsLanguage,
+    CssAttributeError,
     formatCssAttribute,
     isCssAttribute,
     readCssAttribute,
@@ -121,9 +124,24 @@ const Draft = styled.div<{ $scroll: boolean }>`
     }
 
     .mdx-attribute-label {
+        position: relative;
         grid-column: 1 / -1;
+        min-width: 0;
+        overflow-wrap: anywhere;
         font-size: ${({ theme }) => theme.fontSizes?.[2] || '1.4rem'};
         font-weight: ${({ theme }) => theme.fontWeights?.semiBold || 600};
+    }
+
+    .mdx-attribute-row[data-attribute-flag] {
+        grid-template-columns: minmax(0, max-content) auto;
+
+        > .mdx-attribute-label {
+            grid-column: 1;
+        }
+
+        > .mdx-attribute-label + div {
+            display: none;
+        }
     }
 
     .mdx-attribute-error {
@@ -132,16 +150,23 @@ const Draft = styled.div<{ $scroll: boolean }>`
     }
 
     && .mdx-attribute-name {
-        width: min(100%, 280px);
-        min-height: 24px;
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        opacity: 0;
         padding-inline: 2px;
         border-color: transparent;
         background: transparent;
         font: inherit;
     }
 
-    && .mdx-attribute-name:focus-visible {
+    && .mdx-attribute-name:focus {
+        opacity: 1;
         border-color: var(--mdx-accent);
+    }
+
+    .mdx-attribute-label:focus-within > span {
+        visibility: hidden;
     }
 
     .mdx-attribute-actions {
@@ -200,8 +225,10 @@ const Draft = styled.div<{ $scroll: boolean }>`
         padding-inline: 1.6rem;
     }
 
-    .mdx-attribute-opening-editor {
+    && .mdx-attribute-opening-editor {
         margin: 0;
+        max-height: none;
+        overflow: visible;
     }
 `;
 
@@ -263,13 +290,43 @@ function AddAttribute({ id, label, options, disabled, onChange }: AddAttributePr
 
 const valueHighlighting = syntaxHighlighting(defaultHighlightStyle, { fallback: true });
 const cssAutocompletion = autocompletion();
-const javascriptExtensions = [
-    javascriptLanguage.configure({ top: 'SingleExpression' }),
-    indentOnInput(),
-    foldGutter(),
-    keymap.of(foldKeymap),
-];
-const jsonExtensions = [json(), linter(jsonParseLinter(), { delay: 200 })];
+const foldableValue = [indentOnInput(), foldGutter(), keymap.of(foldKeymap)];
+const javascriptExtensions = [javascriptLanguage.configure({ top: 'SingleExpression' }), ...foldableValue];
+const jsonExtensions = [json(), ...foldableValue, linter(jsonParseLinter(), { delay: 200 })];
+
+function unindentCssDeclarations(source: string): string {
+    let quote = '';
+    let comment = false;
+    let escaped = false;
+    let lineStart = true;
+    let result = '';
+    for (let i = 0; i < source.length; i++) {
+        if (lineStart && !quote && !comment && source.slice(i, i + 2) === '  ') i += 2;
+        const char = source[i];
+
+        if (char === undefined) break;
+        result += char;
+
+        if (quote) {
+            if (escaped) escaped = false;
+            else if (char === '\\') escaped = true;
+            else if (char === quote) quote = '';
+        } else if (comment) {
+            if (char === '*' && source[i + 1] === '/') {
+                result += '/';
+                i++;
+                comment = false;
+            }
+        } else if (char === '/' && source[i + 1] === '*') {
+            result += '*';
+            i++;
+            comment = true;
+        } else if (char === '"' || char === "'") quote = char;
+        lineStart = char === '\n';
+    }
+
+    return result;
+}
 
 function AttributeValueEditor({
     label,
@@ -296,6 +353,69 @@ function AttributeValueEditor({
     onCreateEditor?(editor: EditorView): void;
     tooltipExtension?: Extension;
 }) {
+    const formatField = useMemo(() => {
+        if (!language && !javascriptMode) return [];
+        const run = (view: EditorView) => {
+            const original = view.state.doc.toString();
+            const format = async () => {
+                if (language === cssDeclarationsLanguage) {
+                    const result = await formatCss(`x {\n${original}\n}`);
+
+                    return unindentCssDeclarations(result.replace(/^x\s*\{\s*\n/, '').replace(/\n\}\s*$/, ''));
+                }
+
+                if (language) return (await formatCss(original)).trimEnd();
+
+                if (javascriptMode) {
+                    if (/^\s*\.\.\./.test(original)) {
+                        const result = await formatJsx(`const __mdx = ({${original}});`);
+
+                        return result
+                            .trim()
+                            .replace(/^const __mdx = \{\s*/, '')
+                            .replace(/\s*\};$/, '');
+                    }
+                    const result = await formatJsx(`const __mdx = (${original});`);
+
+                    return result
+                        .trim()
+                        .replace(/^const __mdx = /, '')
+                        .replace(/;$/, '');
+                }
+
+                return original;
+            };
+            format()
+                .then((formatted) => {
+                    if (view.state.doc.toString() !== original || formatted === original) return;
+                    const selection = view.state.selection.main;
+                    const position = (offset: number) => {
+                        const count = original.slice(0, offset).replace(/[\s;]/g, '').length;
+
+                        if (!count) return 0;
+                        let seen = 0;
+                        for (let i = 0; i < formatted.length; i++) {
+                            if (!/[\s;]/.test(formatted[i]) && ++seen === count) return i + 1;
+                        }
+
+                        return formatted.length;
+                    };
+                    view.dispatch({
+                        changes: { from: 0, to: original.length, insert: formatted },
+                        selection: { anchor: position(selection.anchor), head: position(selection.head) },
+                        annotations: isolateHistory.of('full'),
+                    });
+                })
+                .catch(() => {});
+
+            return true;
+        };
+
+        return keymap.of([
+            { key: 'Cmd-h', run },
+            { key: 'Ctrl-h', run },
+        ]);
+    }, [language, javascriptMode]);
     const extensions = useMemo(
         () => [
             EditorView.contentAttributes.of({
@@ -303,13 +423,26 @@ function AttributeValueEditor({
                 ...(errorId && { 'aria-invalid': 'true', 'aria-describedby': errorId }),
             }),
             EditorView.lineWrapping,
+            history(),
+            keymap.of([...historyKeymap, ...standardKeymap]),
+            formatField,
             valueHighlighting,
             ...(tooltipExtension ? [tooltipExtension] : []),
             ...(jsonMode ? jsonExtensions : []),
             ...(javascriptMode ? javascriptExtensions : []),
-            ...(language ? [language, cssAutocompletion] : []),
+            ...(language
+                ? [
+                      language,
+                      cssAutocompletion,
+                      linter(
+                          (view) =>
+                              cssAttributeDiagnostics(view.state.doc.toString(), language === cssDeclarationsLanguage),
+                          { delay: 200 },
+                      ),
+                  ]
+                : []),
         ],
-        [label, jsonMode, javascriptMode, language, errorId, tooltipExtension],
+        [label, jsonMode, javascriptMode, language, errorId, tooltipExtension, formatField],
     );
 
     return (
@@ -708,7 +841,10 @@ export function VisualAttributesEditor({
 
     const buildOpening = useCallback(
         async (opening: string, forPreview = false) => {
-            const cssValueOf = async (field: AttributeField | undefined, raw: string) => {
+            const cssValueOf = async (name: string, field: AttributeField | undefined, raw: string) => {
+                if (!forPreview && cssAttributeDiagnostics(raw, draft.name !== STYLE_TAG).length) {
+                    throw new CssAttributeError(name);
+                }
                 try {
                     return await formatCssAttribute(draft.name, field, raw);
                 } catch (failure) {
@@ -749,7 +885,7 @@ export function VisualAttributesEditor({
                         const jsonValue = jsonValues.get(name);
 
                         if (raw !== undefined && isCssAttribute(draft.name, name)) {
-                            const cssValue = await cssValueOf(field, raw);
+                            const cssValue = await cssValueOf(name, field, raw);
 
                             return [name, cssValue ? await formatRawAttribute(newName, cssValue) : ''] as const;
                         }
@@ -802,7 +938,7 @@ export function VisualAttributesEditor({
             const preparedAdditions = await Promise.all(
                 additions.map(async (entry) => {
                     if (isCssAttribute(draft.name, entry.originalName)) {
-                        const raw = await cssValueOf(undefined, entry.raw);
+                        const raw = await cssValueOf(entry.name, undefined, entry.raw);
 
                         return raw ? { ...entry, raw } : undefined;
                     }
@@ -900,6 +1036,29 @@ export function VisualAttributesEditor({
             ) {
                 throw new Error(diagnostics[0].message);
             }
+
+            if (!diagnostics.length) {
+                const candidates = await readAttributeFields(current, []);
+                const previousCss = new Map(
+                    (await readAttributeFields(draft.opening, []))
+                        .filter((field) => field.present && isCssAttribute(draft.name, field.name))
+                        .map((field) => [field.name, readCssAttribute(field).text]),
+                );
+
+                candidates
+                    .filter((field) => field.present && isCssAttribute(draft.name, field.name))
+                    .forEach((field) => {
+                        const cssValue = readCssAttribute(field);
+
+                        if (
+                            cssValue.supported &&
+                            cssValue.text !== previousCss.get(field.name) &&
+                            cssAttributeDiagnostics(cssValue.text, draft.name !== STYLE_TAG).length
+                        ) {
+                            throw new CssAttributeError(field.name);
+                        }
+                    });
+            }
             const opening = diagnostics.length ? current : await draft.format(current, formatJsx);
             const source = draft.replaceOpening(opening);
             const original = baseline ?? draft.replaceOpening(draft.opening);
@@ -934,7 +1093,11 @@ export function VisualAttributesEditor({
             else await commit(candidate);
         } catch (failure) {
             if (!request.signal.aborted) {
-                setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
+                if (failure instanceof CssAttributeError && controls?.notifyError) {
+                    controls.notifyError(failure.message);
+                } else {
+                    setError(failure instanceof Error ? failure.message : 'Не удалось изменить атрибуты');
+                }
             }
         } finally {
             if (validationRequest.current === request) validationRequest.current = undefined;
@@ -1192,7 +1355,7 @@ export function VisualAttributesEditor({
                 <div aria-label="Поля атрибутов">
                     {displayed.map((field) => {
                         const errorId = missingRequired.has(field.name) ? `${draftId}-error-${field.name}` : undefined;
-                        const label = field.description?.trim() || field.name;
+                        const label = displayName(field.name, field.description);
                         const inferred = field.value === undefined ? undefined : typeof field.value;
                         const types = [field.type ?? inferred, ...(field.possibleTypes ?? [])];
                         const flag =
@@ -1245,10 +1408,10 @@ export function VisualAttributesEditor({
                                 flag !== undefined || field.value === undefined ? '' : JSON.stringify(field.value);
                             const choices = options.map((option) => ({
                                 value: JSON.stringify(option),
-                                label:
-                                    field.valueDescriptions
-                                        ?.find((entry) => entry.value === option)
-                                        ?.description?.trim() || String(option),
+                                label: displayName(
+                                    String(option),
+                                    field.valueDescriptions?.find((entry) => entry.value === option)?.description,
+                                ),
                             }));
 
                             if (selected && !choices.some((option) => option.value === selected)) {
@@ -1318,6 +1481,7 @@ export function VisualAttributesEditor({
                             <div
                                 key={field.name}
                                 className="mdx-attribute-row"
+                                data-attribute-flag={booleanOnly && !showRaw ? '' : undefined}
                                 data-drop={
                                     dropTarget?.name === field.name
                                         ? dropTarget.before
@@ -1354,6 +1518,7 @@ export function VisualAttributesEditor({
                                 }}
                             >
                                 <div className="mdx-attribute-label">
+                                    <span>{renames.get(field.name) ?? label}</span>
                                     {isAttributeName(field.name) && !field.required ? (
                                         <input
                                             className="mdx-attribute-name"
@@ -1371,9 +1536,7 @@ export function VisualAttributesEditor({
                                                 setRenames((current) => new Map(current).set(field.name, name));
                                             }}
                                         />
-                                    ) : (
-                                        <span>{label}</span>
-                                    )}
+                                    ) : null}
                                 </div>
                                 <div
                                     ref={(container) => {
@@ -1543,7 +1706,7 @@ export function VisualAttributesEditor({
                         disabled={applying || convertingRaw}
                         options={available.map((field) => ({
                             value: field.name,
-                            label: field.description?.trim() || field.name,
+                            label: displayName(field.name, field.description),
                         }))}
                         onChange={addAttribute}
                     />
@@ -1551,7 +1714,7 @@ export function VisualAttributesEditor({
                 <CodeMirror
                     className="mdx-attribute-opening-editor"
                     aria-label="Открывающий тег компонента"
-                    value={hasPendingEdits && currentPreview ? openingPreview.rendered : value}
+                    value={hasPendingEdits && openingPreview ? openingPreview.rendered : value}
                     readOnly={applying || convertingRaw || pendingScalars > 0 || (hasPendingEdits && !currentPreview)}
                     onChange={(next) => {
                         setOpeningValue(next);

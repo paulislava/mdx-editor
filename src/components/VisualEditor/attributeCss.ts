@@ -1,5 +1,6 @@
 import { css, cssLanguage } from '@codemirror/lang-css';
 import { LanguageSupport } from '@codemirror/language';
+import type { Diagnostic } from '@codemirror/lint';
 
 import { STYLE_TAG } from '../../constants';
 import { formatCss } from '../../utils/formatMdx';
@@ -9,6 +10,46 @@ import { isAttributeName, quoteAttributeString, rawAttributeValue, type Attribut
 export const cssAttributeLanguage = css();
 const declarationsLanguage = cssLanguage.configure({ top: 'Styles' });
 export const cssDeclarationsLanguage = new LanguageSupport(declarationsLanguage, cssAttributeLanguage.support);
+
+export class CssAttributeError extends Error {
+    constructor(name: string) {
+        super(`Проверьте синтаксис CSS в атрибуте ${name}`);
+    }
+}
+
+export function cssAttributeDiagnostics(source: string, declarationsOnly: boolean): Diagnostic[] {
+    const tree = declarationsLanguage.parser.parse(source);
+    const diagnostics: Diagnostic[] = [];
+    tree.iterate({
+        enter(node) {
+            const colon = node.name === 'Declaration' && node.node.getChild(':');
+            const hasEmptyValue = colon && !colon.nextSibling && !node.node.getChild('VariableName');
+            const invalidDeclaration =
+                declarationsOnly &&
+                node.node.parent?.name === 'Styles' &&
+                !['Declaration', 'Comment', ';'].includes(node.name) &&
+                !node.type.isError;
+
+            if (!node.type.isError && !hasEmptyValue && !invalidDeclaration) return;
+            const from = Math.min(node.from, Math.max(0, source.length - 1));
+
+            diagnostics.push({
+                from,
+                to: Math.min(source.length, Math.max(from + 1, node.to)),
+                severity: 'error',
+                message: hasEmptyValue
+                    ? 'Укажите значение CSS-свойства'
+                    : invalidDeclaration
+                      ? 'Введите CSS-декларацию'
+                      : 'Ошибка синтаксиса CSS',
+            });
+
+            return false;
+        },
+    });
+
+    return diagnostics;
+}
 
 export function isCssAttribute(tag: string, attribute: string): boolean {
     return isAttributeName(attribute) && (tag === STYLE_TAG || attribute === 'style');

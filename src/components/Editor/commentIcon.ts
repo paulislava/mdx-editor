@@ -1,0 +1,1 @@
+export const commentIconPath = 'M4 5h16v11H9l-5 4V5Z';

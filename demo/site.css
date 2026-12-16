@@ -1,0 +1,12 @@
+body {
+    margin: 0;
+    background: #f6f6f9;
+}
+
+#root {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 1120px;
+    margin: 24px auto;
+    padding: 0 16px;
+}

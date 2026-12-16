@@ -5,9 +5,13 @@ import { Fragment as ProseMirrorFragment, type Node as ProseMirrorNode } from '@
 import { Transform } from '@tiptap/pm/transform';
 import type { Transaction } from '@tiptap/pm/state';
 
-import { componentAttributes, componentDescription, GRAPHQL_TYPENAME } from '../../utils/componentManifest';
+import { componentAttributes, componentTitle, GRAPHQL_TYPENAME } from '../../utils/componentManifest';
 import { CHILDREN_PROP } from '../../constants';
-import { createFragmentReference, standaloneFragmentReference } from '../../utils/fragmentMarker';
+import {
+    createFragmentReference,
+    readFragmentReference,
+    standaloneFragmentReference,
+} from '../../utils/fragmentMarker';
 import type { Fragment, MdxComponents } from '../Editor/Editor.types';
 
 import { visualExtensions } from './extensions';
@@ -34,10 +38,14 @@ export type VisualSession = {
         spans: ReadonlyMap<number, SourceSpan>;
     };
     createComponent(name: string, withChildren: boolean, inline?: boolean): JSONContent;
+    createComment(text: string, inline: boolean): JSONContent;
+    serializeSelection(selection: JSONContent): string;
     addComponentChild(sourceId: number, doc: JSONContent, apply: (node: JSONContent) => void): void;
     createFragment(documentId: string): JSONContent;
+    acceptCommentEdit(sourceId: number, raw: string, doc: JSONContent, apply: () => void): void;
     attributeCount(opening: string): number;
     imagePreview(opening: string): ImagePreview | undefined;
+    linkHref(opening: string): string | undefined;
     insertCode(source: string, inline: boolean, apply: (content: ProseMirrorFragment) => void): void;
     attributeAnchor(sourceId: number, doc?: JSONContent): { source: string; offset: number } | undefined;
     acceptComponentRemoval(sourceId: number, doc: JSONContent): void;
@@ -317,7 +325,7 @@ function projection(context: VisualSource, root: VisualMdxNode): JSONContent {
         const opening = source.slice(start, openingEnd);
 
         const definition = components?.[ast.name ?? ''];
-        const displayLabel = componentDescription(definition);
+        const displayLabel = componentTitle(definition) ? `${ast.name} (${componentTitle(definition)})` : ast.name;
         const canHaveChildren = componentAttributes(definition).some((attribute) => attribute.name === CHILDREN_PROP);
         const leafComponent = Boolean(definition) && !canHaveChildren;
         const attributeCount = ast.attributes?.filter((attribute) => attribute.name !== GRAPHQL_TYPENAME).length ?? 0;
@@ -985,6 +993,21 @@ export async function createVisualSession(
 
             return node && staticImagePreview(node);
         },
+        linkHref(opening) {
+            try {
+                const node = parse(`${opening}</a>`).children?.[0];
+                const attributes = node?.name === 'a' ? node.attributes : undefined;
+
+                if (!attributes || attributes.some((attribute) => attribute.type !== 'mdxJsxAttribute')) {
+                    return undefined;
+                }
+                const href = attributes.filter((attribute) => attribute.name === 'href').at(-1)?.value;
+
+                return typeof href === 'string' ? href : undefined;
+            } catch {
+                return undefined;
+            }
+        },
         attributeCount(opening) {
             try {
                 const name = /^<([A-Za-z][\w.:-]*)/.exec(opening)?.[1];
@@ -1000,6 +1023,35 @@ export async function createVisualSession(
             } catch {
                 return 0;
             }
+        },
+        serializeSelection(selection) {
+            const detach = (node: JSONContent): JSONContent => ({
+                ...node,
+                attrs: node.attrs ? { ...node.attrs, sourceId: null } : undefined,
+                marks: node.marks?.filter((mark) => mark.type !== 'mdxSource'),
+                content: node.content?.map(detach),
+            });
+
+            return serializeVisualDocument(
+                { ...context, source: '', blocks: new Map(), spans: new Map() },
+                { type: 'doc' },
+                detach(selection),
+                'markdown',
+            ).replace(/\r?\n$/u, '');
+        },
+        createComment(text: string, inline: boolean) {
+            if (!text.trim() || text.includes('*/')) throw new Error('Введите текст без последовательности */.');
+            const raw = `{/* ${text} */}`;
+
+            if (readFragmentReference(raw)) throw new Error('Этот текст зарезервирован для ссылки на фрагмент.');
+            const sourceId = -newComponents.size - 1;
+            const node = schema.nodeFromJSON({
+                type: inline ? 'mdxInline' : 'mdxBlock',
+                attrs: { sourceId, raw, label: 'Комментарий MDX', ...(!inline && { commentSeparated: true }) },
+            });
+            newComponents.set(sourceId, node.toJSON());
+
+            return node.toJSON();
         },
         createFragment(documentId) {
             const raw = createFragmentReference(documentId);
@@ -1019,7 +1071,7 @@ export async function createVisualSession(
             if (!/^[A-Z][\w:-]*(?:\.[A-Za-z_$][\w$]*)*$/.test(name)) throw new Error('Некорректное имя компонента');
             const sourceId = -newComponents.size - 1;
             const definition = components?.[name];
-            const displayLabel = componentDescription(definition);
+            const displayLabel = componentTitle(definition) ? `${name} (${componentTitle(definition)})` : name;
             const component: JSONContent = withChildren
                 ? {
                       type: inline ? 'mdxInlineComponent' : 'mdxComponent',
@@ -1104,6 +1156,14 @@ export async function createVisualSession(
             if (!tracked || !['mdxJsxFlowElement', 'mdxJsxTextElement'].includes(tracked.ast.type)) return undefined;
 
             return { source, offset: tracked.start };
+        },
+        acceptCommentEdit(sourceId, raw, doc, apply) {
+            withApprovedSource(sourceId, raw, () => {
+                session.serialize(doc);
+                apply();
+
+                return '';
+            });
         },
         acceptComponentRemoval(sourceId, doc) {
             const originalComponent = context.blocks.get(sourceId)?.ast;

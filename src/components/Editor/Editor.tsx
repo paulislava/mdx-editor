@@ -640,7 +640,7 @@ const EditorInner: FC<EditorProps> = ({
 
     return (
         <S.Container $fullscreen={fullscreen} data-mdx-fullscreen={fullscreen ? '' : undefined}>
-            <S.Label htmlFor={name}>{label}</S.Label>
+            {!fullscreen && label && <S.Label htmlFor={name}>{label}</S.Label>}
             <S.Buttons $aligned={visualModeEnabled} $flush={isVisual} data-mdx-toolbar="">
                 <S.ButtonsGroup>
                     {visualModeEnabled && (
@@ -773,6 +773,7 @@ const EditorInner: FC<EditorProps> = ({
                 </S.ButtonsGroup>
                 <S.ButtonsGroup
                     $end={visualModeEnabled}
+                    data-mdx-toolbar-actions=""
                     role={visualModeEnabled ? 'group' : undefined}
                     aria-label={visualModeEnabled ? 'Действия с MDX' : undefined}
                 >
@@ -858,8 +859,8 @@ const EditorInner: FC<EditorProps> = ({
                             <ActionIcon name={fullscreen ? 'exitFullscreen' : 'fullscreen'} />
                         </S.BigActionButton>
                     </ActionTooltip>
-                    {toolbarActions}
                 </S.ButtonsGroup>
+                {toolbarActions && <S.ToolbarService data-mdx-toolbar-service="">{toolbarActions}</S.ToolbarService>}
             </S.Buttons>
 
             {errorsOpen &&
@@ -1015,6 +1016,7 @@ const EditorInner: FC<EditorProps> = ({
                         </div>
                         <div>{modifier}+K — добавить или изменить ссылку</div>
                         <div>E — вставить выделенный текст как код</div>
+                        <div>{mac ? 'Option' : 'Alt'}+Enter — открыть атрибуты компонента под курсором</div>
                         {hasComponents && <div>{addComponent} — добавить компонент</div>}
                         {(!hasComponents || mac || windows) && <div>{modifier}+I — курсив</div>}
                         <div>

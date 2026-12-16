@@ -243,6 +243,58 @@ export const Surface = styled.div`
         padding: 0.12em 0.35em;
     }
 
+    .tiptap [data-mdx-comment] {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.35em;
+        white-space: pre-wrap;
+    }
+
+    .tiptap span[data-mdx-comment] {
+        display: inline-flex;
+    }
+
+    .tiptap [data-mdx-comment][hidden] {
+        display: none;
+    }
+
+    .tiptap [data-mdx-comment] svg {
+        flex: none;
+        display: inline-block;
+        vertical-align: middle;
+    }
+
+    .tiptap [data-mdx-comment-text] {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+    }
+
+    .tiptap [data-mdx-comment][data-expanded='true'] [data-mdx-comment-text] {
+        display: block;
+        -webkit-line-clamp: unset;
+    }
+
+    .tiptap [data-mdx-comment-toggle],
+    .tiptap [data-mdx-comment-edit] {
+        box-sizing: border-box;
+        flex: 0 0 24px;
+        width: 24px;
+        height: 24px;
+        min-width: 0;
+        min-height: 0;
+        padding: 0;
+    }
+
+    .tiptap [data-mdx-comment-toggle][hidden] {
+        display: none;
+    }
+
+    .tiptap [data-mdx-comment-toggle][aria-expanded='true'] svg {
+        transform: rotate(180deg);
+    }
+
     .tiptap :is(div[data-mdx-opaque], [data-mdx-fragment]) {
         width: fit-content;
         max-width: 100%;

@@ -6,9 +6,14 @@ const Anchor = styled.span`
     display: inline-flex;
 
     &:hover > [role='tooltip'],
-    &:focus-within > [role='tooltip'] {
+    & > :focus-visible + [role='tooltip'] {
         visibility: visible;
         opacity: 1;
+    }
+
+    body:has([data-mdx-action-tooltip]:hover) &:not(:hover) > :focus-visible + [role='tooltip'] {
+        visibility: hidden;
+        opacity: 0;
     }
 `;
 const Tip = styled.span`
@@ -34,7 +39,7 @@ export function ActionTooltip({ text, children }: { text: string; children: Reac
     const id = useId();
 
     return (
-        <Anchor>
+        <Anchor data-mdx-action-tooltip="">
             {cloneElement(children, { 'aria-describedby': id, title: undefined })}
             <Tip id={id} role="tooltip">
                 {text}

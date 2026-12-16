@@ -32,7 +32,7 @@ export const Container = styled.div<{ $fullscreen?: boolean }>`
                     transform: none;
                 }
 
-                > :last-child [role='tooltip'] {
+                > [data-mdx-toolbar-actions] [role='tooltip'] {
                     right: 0;
                     left: auto;
                     transform: none;
@@ -94,11 +94,16 @@ ThemedCodeMirror.displayName = 'ThemedCodeMirror';
 export const CodeMirror = styled(ThemedCodeMirror).attrs(({ theme }) => ({
     colorMode: getCodeTheme(theme.colors?.neutral0),
 }))`
-    margin-top: 8px;
+    margin-top: 0;
     margin-bottom: 0.8rem;
     border-radius: 4px;
+    border-top-right-radius: 0;
     max-height: calc(100vh - 90px);
     overflow-y: scroll;
+
+    &[data-mdx-source-surface] {
+        margin-top: 8px;
+    }
 
     & .cm-editor {
         color: ${({ theme }) => theme.colors?.neutral800 || '#232337'};
@@ -196,11 +201,38 @@ export const Buttons = styled.div<{ $aligned?: boolean; $flush?: boolean }>`
     align-items: flex-start;
     position: relative;
 
+    @media (max-width: 720px) {
+        &:has(> [data-mdx-toolbar-service]) {
+            grid-template-columns: max-content minmax(0, 1fr);
+
+            > [data-mdx-toolbar-service] {
+                grid-row: 1;
+                grid-column: 2;
+            }
+
+            > [data-mdx-toolbar-actions] {
+                grid-row: 2;
+                grid-column: 1 / -1;
+            }
+        }
+
+        &&&& [data-mdx-toolbar-service] [role='combobox']:not([data-mdx-joined-service] [role='combobox']) {
+            border-radius: 4px;
+            border-bottom-width: 1px;
+        }
+    }
+
     [data-mdx-fullscreen] > & {
         padding-inline: 8px;
     }
 
-    &&& [role='combobox'],
+    &:has(> [data-mdx-toolbar-service]) {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr) auto;
+        align-items: end;
+    }
+
+    &&& [role='combobox']:not([data-mdx-joined-service] [role='combobox']),
     &&& [data-mdx-toolbar-action] {
         border-radius: ${({ $flush }) => ($flush ? '4px 4px 0 0' : '4px')};
         border-bottom-width: ${({ $flush }) => ($flush ? '0' : '1px')};
@@ -213,6 +245,12 @@ export const Buttons = styled.div<{ $aligned?: boolean; $flush?: boolean }>`
         background: ${({ theme }) => theme.colors?.primary100 || '#eaeaff'};
         border-color: ${({ theme }) => theme.colors?.primary600 || '#4945ff'};
     }
+`;
+
+export const ToolbarService = styled.div`
+    justify-self: end;
+    min-width: 0;
+    max-width: 100%;
 `;
 
 export const ButtonsGroup = styled.div<{ $end?: boolean }>`

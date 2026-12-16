@@ -761,3 +761,22 @@ test('first naming preserves existing empty and nonempty Button source', async (
         assert.equal(button.attrs.commentLabel, 'Кнопка');
     }
 });
+
+test('serializing a cut selection preserves mixed formatting and links without surrounding text', async () => {
+    const session = await open('**ab** [ссылка](https://example.com) конец\n');
+    const { getSchema } = require('@tiptap/core');
+    const { visualExtensions } = require(extensionsPath);
+    const doc = getSchema(visualExtensions).nodeFromJSON(session.content);
+    const selected = doc.cut(2, 10).toJSON();
+    const text = session.serializeSelection(selected);
+    assert.match(text, /\*\*b\*\*/);
+    assert.match(text, /\[ссылка\]\(https:\/\/example\.com\)/);
+    assert.doesNotMatch(text, /конец/);
+});
+
+
+test('ordinary comments reject the reserved fragment marker', async () => {
+    const session = await open('Текст\n');
+    assert.throws(() => session.createComment('mdx-fragment:abc', false), /фрагмент/i);
+    assert.doesNotThrow(() => session.createComment('mdx-fragment:abc — заметка', false));
+});

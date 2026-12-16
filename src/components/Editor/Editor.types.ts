@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import type { ComponentPropsWithRef, ReactElement, ReactNode } from 'react';
 
 type Maybe<T> = T | null;
 
@@ -17,7 +17,9 @@ export type MdxAttribute = {
     valueDescriptions?: { value: string | number | boolean; description: string }[];
 };
 
-export type MdxComponentDefinition = MdxAttribute[] | { description: string; attributes: MdxAttribute[] };
+export type MdxComponentDefinition =
+    | MdxAttribute[]
+    | { title?: string; description?: string; attributes: MdxAttribute[] };
 export type MdxComponents = Record<string, MdxComponentDefinition>;
 
 export interface EditorOnChangeEvent {
@@ -161,8 +163,13 @@ export type MdxErrorsDialogProps = {
 export type AttributeControls = {
     closeButton?(onClose: () => void): ReactNode;
     alert?(message: string, onClose: () => void): ReactNode;
+    notifyError?(message: string): void;
     fieldError?(message: string): ReactNode;
-    componentPicker?(props: Pick<AttributeSelectProps, 'options' | 'onChange'>): ReactNode;
+    componentSearch?(props: Omit<ComponentPropsWithRef<'input'>, 'size'>): ReactNode;
+    componentPicker?(props: {
+        options: { value: string; label: string; description?: string }[];
+        onChange(value: string): void;
+    }): ReactNode;
     linkActions?(props: LinkActionsProps): ReactNode;
     confirmDiscard?(props: AttributeDiscardProps): ReactNode;
     confirmValidation?(props: AttributeValidationProps): ReactNode;

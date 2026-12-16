@@ -1,0 +1,42 @@
+name: Public MDX editor
+
+on:
+  pull_request:
+  push:
+    branches: [main, GIGA-989/mdx-editor-v3]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: paulislava/mdx-editor-frontend
+          ref: d7dedec038a8681268da5d312f1f59330ec6adc3
+          path: .pages-frontend
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          package-manager-cache: false
+      - name: Pack the public frontend dependency
+        working-directory: .pages-frontend
+        run: |
+          npm ci
+          npm run build
+          npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install editor dependencies
+        run: node .github/scripts/install-demo-dependencies.mjs
+      - run: npm test
+      - run: npm run build
+      - run: npm ci --prefix demo --legacy-peer-deps
+      - run: node --test demo/demo.test.cjs
+      - run: npm run build --prefix demo
+      - run: node demo/check-build.mjs build-demo

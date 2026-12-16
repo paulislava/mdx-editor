@@ -18,15 +18,16 @@ import { ActionTooltip } from '../Editor/ActionTooltip';
 import { ActionIcon } from '../Editor/ActionIcon';
 import type { EditorProps, Fragment, MdxComponents, MdxRenderError } from '../Editor/Editor.types';
 import { CHILDREN_PROP } from '../../constants';
-import { componentAttributes, componentDescription } from '../../utils/componentManifest';
+import { componentAttributes, componentDescription, componentTitle } from '../../utils/componentManifest';
 import { getKeyboardShortcuts } from '../../utils/keyboardShortcuts';
-import { EditorErrorDialog } from '../Editor/EditorErrorDialog';
+import { EditorDialog, EditorErrorDialog } from '../Editor/EditorErrorDialog';
 import { LinkDialog } from '../Editor/LinkDialog';
-import { createSourceLinkEdit, type LinkAttributes, type LinkEdit } from '../Editor/linkSource';
+import { createSourceLinkEdit, isAllowedLink, type LinkAttributes, type LinkEdit } from '../Editor/linkSource';
 
 import { createVisualSession } from './model';
 import { projectSourceCursor, projectVisualCursor, type SourceCursor } from './cursor';
 import { jsxHeadingLevel, visualExtensions } from './extensions';
+import { mdxCommentBody } from './componentLabels';
 import { createAttributeDraft, type AttributeDraft } from './attributeSource';
 import { VisualAttributesEditor } from './VisualAttributesEditor';
 import { ComponentPicker } from './ComponentPicker';
@@ -397,6 +398,11 @@ function VisualToolbar({
     componentsLoading,
     pickerOpen,
     openPicker,
+    createComment,
+    toggleComment,
+    commentEdit,
+    closeCommentEdit,
+    acceptCommentEdit,
 }: {
     editor: TiptapEditor;
     readOnly: boolean;
@@ -410,8 +416,21 @@ function VisualToolbar({
     componentsLoading?: boolean;
     pickerOpen: boolean;
     openPicker(): void;
+    createComment(text: string, inline: boolean): JSONContent;
+    toggleComment(): void;
+    commentEdit: { position: number; raw: string; sourceId: number } | null;
+    closeCommentEdit(): void;
+    acceptCommentEdit(sourceId: number, raw: string, doc: JSONContent, apply: () => void): void;
 }) {
     const [link, setLink] = useState<LinkAttributes | null>(null);
+    const [newCommentPosition, setCommentPosition] = useState<number | null>(null);
+    const [commentDraft, setCommentText] = useState<string | null>(null);
+    const [commentError, setCommentError] = useState('');
+    const commentPosition = commentEdit?.position ?? newCommentPosition;
+    const commentText =
+        commentDraft ??
+        (commentEdit ? mdxCommentBody(commentEdit.raw)?.replace(/^ /u, '').replace(/ $/u, '') : '') ??
+        '';
     const state = useEditorState({
         editor,
         selector: ({ editor: current }) => ({
@@ -426,7 +445,7 @@ function VisualToolbar({
             jsxLink: Boolean(selectedComponent(current.state, 'a')),
             bulletList: current.isActive('bulletList'),
             orderedList: current.isActive('orderedList'),
-            blockquote: current.isActive('blockquote'),
+            blockquote: current.isActive('blockquote') || Boolean(selectedComponent(current.state, 'blockquote')),
             code: current.isActive('code'),
             codeBlock: current.isActive('codeBlock'),
             canInsertCodeBlock: Boolean(codeBlockRange(current.state)),
@@ -477,6 +496,13 @@ function VisualToolbar({
     useEffect(() => {
         const content = editor.view.dom;
         const handleKey = (event: KeyboardEvent) => {
+            if (!readOnly && (event.metaKey || event.ctrlKey) && event.key === '/') {
+                event.preventDefault();
+                toggleComment();
+
+                return;
+            }
+
             if (!readOnly && !state.codeBlock && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
                 event.preventDefault();
                 startLink();
@@ -486,7 +512,7 @@ function VisualToolbar({
         content.addEventListener('keydown', handleKey);
 
         return () => content.removeEventListener('keydown', handleKey);
-    }, [editor, readOnly, startLink, state.codeBlock]);
+    }, [editor, readOnly, startLink, state.codeBlock, toggleComment]);
 
     const headingValue = state.jsxHeading ?? state.textHeading ?? state.heading;
     const headingDisabled = readOnly || state.jsxHeading !== undefined;
@@ -665,6 +691,28 @@ function VisualToolbar({
                         <ActionIcon name="clear" />
                     </button>
                 </ActionTooltip>
+                <ActionTooltip text="Добавить комментарий">
+                    <button
+                        type="button"
+                        aria-label="Добавить комментарий"
+                        disabled={readOnly}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                            if (!editor.state.selection.empty) {
+                                toggleComment();
+
+                                return;
+                            }
+                            setCommentPosition(
+                                editor.isFocused ? editor.state.selection.to : editor.state.doc.content.size,
+                            );
+                            setCommentText('');
+                            setCommentError('');
+                        }}
+                    >
+                        <ActionIcon name="comment" />
+                    </button>
+                </ActionTooltip>
                 {(hasComponents || componentsLoading) && (
                     <ActionTooltip text={`Добавить компонент · ${addComponent}`}>
                         <button
@@ -682,6 +730,109 @@ function VisualToolbar({
                     </ActionTooltip>
                 )}
             </S.Toolbar>
+            {commentPosition !== null &&
+                !readOnly &&
+                (() => {
+                    const close = () => {
+                        setCommentPosition(null);
+                        setCommentText(null);
+                        setCommentError('');
+                        closeCommentEdit();
+                    };
+                    const body = (
+                        <form
+                            onSubmit={(event) => {
+                                event.preventDefault();
+
+                                if (!commentText.trim() || commentText.includes('*/')) {
+                                    setCommentError('Введите текст без последовательности */.');
+
+                                    return;
+                                }
+                                try {
+                                    const position = Math.min(commentPosition, editor.state.doc.content.size);
+
+                                    if (commentEdit) {
+                                        const node = editor.state.doc.nodeAt(position);
+
+                                        if (
+                                            !node ||
+                                            node.attrs.sourceId !== commentEdit.sourceId ||
+                                            node.attrs.raw !== commentEdit.raw
+                                        ) {
+                                            throw new Error('Комментарий изменился. Откройте его снова.');
+                                        }
+                                        const transaction = editor.state.tr.setNodeMarkup(position, undefined, {
+                                            ...node.attrs,
+                                            raw: `{/* ${commentText} */}`,
+                                        });
+                                        acceptCommentEdit(
+                                            commentEdit.sourceId,
+                                            transaction.doc.nodeAt(position)!.attrs.raw,
+                                            transaction.doc.toJSON(),
+                                            () => editor.view.dispatch(closeHistory(transaction)),
+                                        );
+                                        close();
+
+                                        return;
+                                    }
+                                    const inserted = editor
+                                        .chain()
+                                        .focus()
+                                        .insertContentAt(position, createComment(commentText, false))
+                                        .command(({ tr }) => {
+                                            validateDocument(tr.doc.toJSON());
+                                            closeHistory(tr);
+
+                                            return true;
+                                        })
+                                        .run();
+
+                                    if (!inserted) throw new Error('Не удалось вставить комментарий в это место.');
+                                    close();
+                                } catch (failure) {
+                                    setCommentError(
+                                        failure instanceof Error ? failure.message : 'Не удалось вставить комментарий.',
+                                    );
+                                }
+                            }}
+                        >
+                            <label htmlFor="mdx-comment-text">
+                                Текст комментария
+                                <textarea
+                                    id="mdx-comment-text"
+                                    aria-label="Текст комментария"
+                                    value={commentText}
+                                    onChange={(event) => setCommentText(event.target.value)}
+                                />
+                            </label>
+                            {commentError && <p role="alert">{commentError}</p>}
+                            <button type="button" onClick={close}>
+                                Отмена
+                            </button>
+                            <button type="submit">
+                                {commentEdit ? 'Сохранить комментарий' : 'Добавить комментарий'}
+                            </button>
+                        </form>
+                    );
+
+                    return (
+                        attributeControls?.dialog?.({
+                            title: commentEdit ? 'Редактировать комментарий' : 'Новый комментарий',
+                            closeLabel: 'Закрыть редактор комментария',
+                            children: body,
+                            onClose: close,
+                        }) ?? (
+                            <EditorDialog
+                                title={commentEdit ? 'Редактировать комментарий' : 'Новый комментарий'}
+                                compact
+                                onClose={close}
+                            >
+                                {body}
+                            </EditorDialog>
+                        )
+                    );
+                })()}
             {link && !readOnly && (
                 <LinkDialog
                     initial={link}
@@ -804,6 +955,7 @@ function VisualDocument({
 }) {
     const [error, setError] = useState<string | null>(null);
     const [pickerOpen, setPickerOpen] = useState(false);
+    const [commentEdit, setCommentEdit] = useState<{ position: number; raw: string; sourceId: number } | null>(null);
     const pickerOpenedWithFocus = useRef(false);
     const dismissError = () => setError(null);
     const componentNames = useMemo(
@@ -815,7 +967,12 @@ function VisualDocument({
     );
     const componentLabels = useMemo(
         () =>
-            Object.fromEntries(componentNames.map((name) => [name, componentDescription(components?.[name]) ?? name])),
+            Object.fromEntries(
+                componentNames.map((name) => [
+                    name,
+                    componentTitle(components?.[name]) ? `${name} (${componentTitle(components?.[name])})` : name,
+                ]),
+            ),
         [componentNames, components],
     );
     const [jsxLinkEdit, setJsxLinkEdit] = useState<{
@@ -833,7 +990,11 @@ function VisualDocument({
         componentName: string;
     }>();
     const lastContent = useRef<JSONContent>(session.content);
+    const commentRestorations = useRef(
+        new Map<number, { session: Session; before: ProseMirrorNode; after: ProseMirrorNode }>(),
+    );
     const handledFragment = useRef<typeof fragmentInsertion>();
+    const openAttributesRef = useRef<() => void>(() => {});
     const editorExtensions = useContext(FragmentAction) ? extensionsWithFragmentAction : extensions;
     const editor = useEditor(
         {
@@ -878,6 +1039,21 @@ function VisualDocument({
                     },
                 },
                 handleKeyDown: (view, event) => {
+                    if (
+                        view.editable &&
+                        !event.isComposing &&
+                        event.altKey &&
+                        !event.ctrlKey &&
+                        !event.metaKey &&
+                        !event.shiftKey &&
+                        event.key === 'Enter' &&
+                        selectedComponent(view.state)
+                    ) {
+                        openAttributesRef.current();
+
+                        return true;
+                    }
+
                     if (!view.editable || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
                         return false;
                     }
@@ -926,6 +1102,16 @@ function VisualDocument({
                         const after = event.key === 'ArrowRight' && parentOffset === parent.content.size;
 
                         if ((before || after) && parent.type.name === 'mdxInlineComponent') {
+                            if (
+                                after &&
+                                $head.depth >= 2 &&
+                                $head.node($head.depth - 1).type.name === 'paragraph' &&
+                                $head.after() === $head.end($head.depth - 1) &&
+                                $head.after($head.depth - 1) === doc.content.size &&
+                                moveAfterCodeBlock(view, $head.after($head.depth - 1))
+                            ) {
+                                return true;
+                            }
                             const position = before ? $head.before() : $head.after();
                             view.dispatch(
                                 view.state.tr.setSelection(TextSelection.create(doc, position)).scrollIntoView(),
@@ -1160,8 +1346,12 @@ function VisualDocument({
         }
     };
 
+    openAttributesRef.current = () => {
+        openAttributes();
+    };
+
     const insertComponent = (componentName: string) => {
-        if (!editor?.isEditable || !componentNames.includes(componentName)) return;
+        if (!editor?.isEditable || !componentNames.includes(componentName)) return false;
         const { state } = editor;
         const $to = pickerOpenedWithFocus.current ? state.selection.$to : state.doc.resolve(state.doc.content.size);
         const attributes = componentAttributes(components?.[componentName]);
@@ -1230,10 +1420,70 @@ function VisualDocument({
                 if (needsAttributes) openAttributes(true);
                 else editor.commands.focus();
 
-                return;
+                return true;
             }
         }
         setError('Не удалось вставить компонент рядом с текущим блоком.');
+
+        return false;
+    };
+
+    const toggleComment = () => {
+        if (!editor?.isEditable) return;
+        const { state } = editor;
+        const { selection } = state;
+        try {
+            if (selection instanceof NodeSelection && selection.node.attrs.label === 'Комментарий MDX') {
+                const restoration = commentRestorations.current.get(selection.node.attrs.sourceId);
+
+                if (restoration?.session === session && state.doc.eq(restoration.after)) {
+                    const transaction = state.tr.replaceWith(0, state.doc.content.size, restoration.before.content);
+                    session.serialize(transaction.doc.toJSON());
+                    editor.view.dispatch(closeHistory(transaction));
+                    editor.commands.focus();
+
+                    return;
+                }
+                const body = mdxCommentBody(selection.node.attrs.raw)?.replace(/^ /u, '').replace(/ $/u, '');
+
+                if (!body?.trim()) return;
+                session.insertCode(body, false, (content) => {
+                    const replacement = ProseMirrorFragment.fromJSON(state.schema, content.toJSON());
+                    const transaction = state.tr.replaceWith(selection.from, selection.to, replacement);
+                    session.serialize(transaction.doc.toJSON());
+                    editor.view.dispatch(closeHistory(transaction));
+                });
+            } else {
+                const { $from, $to } = selection;
+                const from = selection.empty ? $from.start() : selection.from;
+                const to = selection.empty ? $from.end() : selection.to;
+                const whole = $from.depth > 0 && $from.sameParent($to) && from === $from.start() && to === $to.end();
+                const text = session.serializeSelection(state.doc.cut(from, to).toJSON());
+
+                if (!text.trim() || text.includes('*/')) {
+                    throw new Error('Выбранный текст нельзя заключить в комментарий.');
+                }
+                const node = state.schema.nodeFromJSON(session.createComment(text, false));
+                const transaction = state.tr.replaceRangeWith(
+                    whole ? $from.before() : from,
+                    whole ? $to.after() : to,
+                    node,
+                );
+                session.serialize(transaction.doc.toJSON());
+
+                if (!whole && $from.sameParent($to)) {
+                    commentRestorations.current.set(node.attrs.sourceId, {
+                        session,
+                        before: state.doc,
+                        after: transaction.doc,
+                    });
+                }
+                editor.view.dispatch(closeHistory(transaction));
+            }
+            editor.commands.focus();
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : 'Не удалось изменить комментарий.');
+        }
     };
 
     const insertCode = () => {
@@ -1271,7 +1521,7 @@ function VisualDocument({
     const closeAttributes = () => {
         setAttributeEdit(undefined);
         setJsxLinkEdit(undefined);
-        editor?.commands.focus();
+        setTimeout(() => editor?.commands.focus(), 0);
     };
 
     const openJsxLink = async () => {
@@ -1342,6 +1592,11 @@ function VisualDocument({
         <>
             {editor && (
                 <VisualToolbar
+                    acceptCommentEdit={(id, raw, doc, apply) => session.acceptCommentEdit(id, raw, doc, apply)}
+                    commentEdit={commentEdit}
+                    closeCommentEdit={() => setCommentEdit(null)}
+                    toggleComment={toggleComment}
+                    createComment={(text, inline) => session.createComment(text, inline)}
                     editor={editor}
                     readOnly={readOnly || Boolean(attributeEdit || jsxLinkEdit)}
                     renderHeadingSelect={renderHeadingSelect}
@@ -1363,6 +1618,9 @@ function VisualDocument({
                 <ComponentPicker
                     names={componentNames}
                     labels={componentLabels}
+                    descriptions={Object.fromEntries(
+                        componentNames.map((name) => [name, componentDescription(components?.[name]) ?? '']),
+                    )}
                     controls={attributeControls}
                     onSelect={insertComponent}
                     onClose={() => {
@@ -1381,7 +1639,11 @@ function VisualDocument({
                     attributeDefinitions={componentAttributes(components?.[attributeEdit.draft.name]).filter(
                         ({ name }) => name !== CHILDREN_PROP,
                     )}
-                    componentLabel={componentDescription(components?.[attributeEdit.draft.name])}
+                    componentLabel={
+                        componentTitle(components?.[attributeEdit.draft.name])
+                            ? `${attributeEdit.draft.name} (${componentTitle(components?.[attributeEdit.draft.name])})`
+                            : attributeEdit.draft.name
+                    }
                     initialComponentName={attributeEdit.componentName}
                     onClose={closeAttributes}
                     validatePreview={validateAttributeCandidate}
@@ -1458,6 +1720,57 @@ function VisualDocument({
                         event.stopPropagation();
                         openComponentSettings(event.target);
                     }
+                }}
+                onClickCapture={(event) => {
+                    if (!(event.target instanceof Element)) return;
+                    const editComment = event.target.closest('[data-mdx-comment-edit]');
+
+                    if (editComment && editor?.isEditable) {
+                        event.preventDefault();
+                        const comment = editComment.closest('[data-mdx-comment]');
+
+                        if (comment) {
+                            const at = editor.view.posAtDOM(comment, 0);
+                            const position = [at, at - 1].find(
+                                (pos) => pos >= 0 && editor.state.doc.nodeAt(pos)?.attrs.label === 'Комментарий MDX',
+                            );
+                            const node = position === undefined ? null : editor.state.doc.nodeAt(position);
+
+                            if (node && position !== undefined) {
+                                setCommentEdit({ position, raw: node.attrs.raw, sourceId: node.attrs.sourceId });
+                            }
+                        }
+
+                        return;
+                    }
+                    const anchor = event.target.closest('a[href]');
+                    const jsx = event.target.closest('[data-mdx-jsx-link] > [data-mdx-component-content]');
+
+                    if ((!anchor || !event.currentTarget.contains(anchor)) && !jsx) return;
+                    event.preventDefault();
+
+                    if (!event.ctrlKey && !event.metaKey) return;
+
+                    event.stopPropagation();
+                    let href = anchor?.getAttribute('href');
+
+                    if (!href && jsx && editor) {
+                        const position = editor.view.posAtDOM(jsx, 0);
+                        const resolved = editor.state.doc.resolve(position);
+
+                        for (let { depth } = resolved; depth > 0; depth -= 1) {
+                            const node = resolved.node(depth);
+
+                            if (node.attrs.name === 'a') {
+                                const opening = componentOpening(node);
+
+                                if (opening) href = session.linkHref(opening);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (href && isAllowedLink(href)) window.open(href, '_blank', 'noopener,noreferrer');
                 }}
                 onClick={(event) => {
                     if (!(event.target instanceof Element)) return;

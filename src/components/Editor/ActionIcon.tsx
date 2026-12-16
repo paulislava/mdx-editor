@@ -1,6 +1,9 @@
 import React from 'react';
 
+import { commentIconPath } from './commentIcon';
+
 const paths = {
+    comment: commentIconPath,
     error: 'M12 8v5m0 3h.01M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z',
     fullscreen: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
     exitFullscreen: 'M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5',

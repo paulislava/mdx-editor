@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost', pretendToBeVisual: true });
 for (const name of ['window', 'document', 'navigator', 'MutationObserver', 'DOMParser', 'HTMLElement', 'Node', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) Object.defineProperty(globalThis, name, { configurable: true, value: dom.window[name] });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.Node16, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText, filename);
+for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.Node16, target: ts.ScriptTarget.ES2019, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText, filename);
 const path = require('node:path');
 const loadJS = require.extensions['.js'];
 const prettierDirectory = path.resolve(__dirname, '../src/utils/prettier') + path.sep;
@@ -28,6 +28,73 @@ const changeEditor = (control, insert) => {
     const view = EditorView.findFromDOM(control);
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } });
 };
+test('Cmd+H formats CSS and JavaScript attribute fields', async () => {
+    for (const [source, label, input, expected] of [
+        ['<ResponsiveStyle S=".x{color:red}" />', 'CSS: S', '.x{color:red}', /color: red;/],
+        ['<Card data={foo+bar} />', 'Исходный текст: data', 'foo+bar', /foo \+ bar/],
+    ]) {
+        const draft = await createAttributeDraft(source, source);
+        const container = document.createElement('div'); document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await React.act(async () => root.render(React.createElement(VisualAttributesEditor, { draft, onApply: async () => {}, onClose() {} })));
+            const control = container.querySelector(`[aria-label="${label}"]`);
+            assert.ok(control, label);
+            await React.act(async () => changeEditor(control, input));
+            const view = EditorView.findFromDOM(control);
+            view.dispatch({ selection: { anchor: 3 } });
+            await React.act(async () => {
+                control.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'h', metaKey: true, bubbles: true, cancelable: true }));
+                await new Promise(resolve => setTimeout(resolve, 100));
+            });
+            assert.match(editorText(control), expected);
+            assert.ok(view.state.selection.main.head > 0);
+            await React.act(async () => require('@codemirror/commands').undo(view));
+            assert.equal(editorText(control), input);
+        } finally { await React.act(async () => root.unmount()); container.remove(); }
+    }
+});
+test('Cmd+H formats JSX spread and preserves CSS cursor after inserted semicolon', async () => {
+    for (const [source, label, input, cursor, expected, after] of [
+        ['<ResponsiveStyle S="a{color:red} b{color:blue}" />', 'CSS: S', 'a{color:red} b{color:blue}', 22, /color: red;/, 'color: b'],
+        ['<Card {...props} />', 'Исходный текст: ...#1', '... props', 9, /\.\.\.props/, null],
+    ]) {
+        const draft = await createAttributeDraft(source, source);
+        const container = document.createElement('div'); document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await React.act(async () => root.render(React.createElement(VisualAttributesEditor, { draft, onApply: async () => {}, onClose() {} })));
+            const control = container.querySelector(`[aria-label="${label}"]`);
+            assert.ok(control, label);
+            await React.act(async () => changeEditor(control, input));
+            const view = EditorView.findFromDOM(control);
+            view.dispatch({ selection: { anchor: cursor } });
+            await React.act(async () => {
+                control.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'h', metaKey: true, bubbles: true, cancelable: true }));
+                await new Promise(resolve => setTimeout(resolve, 100));
+            });
+            assert.match(editorText(control), expected);
+            if (after) assert.ok(editorText(control).slice(0, view.state.selection.main.head).endsWith(after));
+        } finally { await React.act(async () => root.unmount()); container.remove(); }
+    }
+});
+test('Cmd+H preserves indentation inside multiline CSS strings', async () => {
+    const source = '<Card style={{ color: "red" }} />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div'); document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, { draft, onApply: async () => {}, onClose() {} })));
+        const control = container.querySelector('[aria-label="CSS: style"]');
+        const input = 'content: "a\\\n  b";';
+        await React.act(async () => changeEditor(control, input));
+        await React.act(async () => {
+            control.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'h', metaKey: true, bubbles: true, cancelable: true }));
+            await new Promise(resolve => setTimeout(resolve, 100));
+        });
+        assert.match(editorText(control), /['"]a\\\n  b['"]/);
+    } finally { await React.act(async () => root.unmount()); container.remove(); }
+});
 test('форма атрибутов меняет enum и checkbox и применяет валидный открывающий тег', async () => {
     const source = `<Card kind='one' active={false} {...props} />`;
     const draft = await createAttributeDraft(source, source);
@@ -36,8 +103,8 @@ test('форма атрибутов меняет enum и checkbox и приме�
     try {
         await React.act(async () => { root.render(React.createElement(VisualAttributesEditor, { draft, attributeDefinitions: definitions, onApply: async (_source, opening) => { applied = opening; }, onClose() {} })); await new Promise(resolve => setTimeout(resolve, 30)); });
         await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-        const select = element.querySelector('select'); const checkbox = element.querySelector('input[type=checkbox][aria-label="Флаг: Включено"]');
-        assert.ok(select && checkbox); assert.match(element.textContent, /Вид/); assert.equal(select.value, '"one"'); assert.equal(select.options[2].textContent, 'Контурный'); assert.equal(checkbox.checked, false);
+        const select = element.querySelector('select'); const checkbox = element.querySelector('input[type=checkbox][aria-label="Флаг: Включено (active)"]');
+        assert.ok(select && checkbox); assert.match(element.textContent, /Вид \(kind\)/); assert.equal(select.value, '"one"'); assert.equal(select.options[2].textContent, 'Контурный (two)'); assert.equal(checkbox.checked, false);
         await React.act(async () => { select.value = '"two"'; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })); checkbox.click(); await new Promise(resolve => setTimeout(resolve, 30)); });
         await React.act(async () => { element.querySelector('button[aria-label="Применить атрибуты"]').click(); await new Promise(resolve => setTimeout(resolve, 30)); });
         assert.equal(applied, '<Card kind="two" active {...props} />');
@@ -97,13 +164,13 @@ test('перечисления и добавление атрибута испо
             },
         })));
         const add = container.querySelector('[role="combobox"][aria-label="Добавить атрибут"]');
-        assert.equal(container.querySelector('[role="combobox"][aria-label="Вариант"]')?.dataset.custom, 'true');
-        assert.equal(container.querySelector('[role="combobox"][aria-label="Оформление"]')?.dataset.custom, 'false');
+        assert.equal(container.querySelector('[role="combobox"][aria-label="Вариант (variant)"]')?.dataset.custom, 'true');
+        assert.equal(container.querySelector('[role="combobox"][aria-label="Оформление (appearance)"]')?.dataset.custom, 'false');
         assert.ok(add);
         assert.equal(container.querySelector('select'), null);
         await React.act(async () => add.click());
         assert.ok(container.querySelector('input[type="checkbox"]'));
-        const flag = container.querySelector('input[aria-label="Флаг: Включено"]');
+        const flag = container.querySelector('input[aria-label="Флаг: Включено (active)"]');
         assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить false');
         await React.act(async () => flag.click());
         assert.equal(flag.closest('[data-tooltip]').dataset.tooltip, 'Установить true');
@@ -150,6 +217,27 @@ test('можно удалить атрибут, переключить поле 
 });
 
 
+test('длинное название атрибута показывается целиком и без точки в конце', async () => {
+    const source = '<Card stretch />';
+    const description = 'Растягивает вкладки на всю ширину контейнера.';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, attributeDefinitions: [{ name: 'stretch', type: 'boolean', description }], onApply: async () => {}, onClose() {},
+        })));
+        const input = container.querySelector('[aria-label="Имя атрибута: stretch"]');
+        assert.equal(input.parentElement.textContent.trim(), 'Растягивает вкладки на всю ширину контейнера (stretch)');
+        await React.act(async () => input.focus());
+        assert.equal(input.value, 'stretch');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('массив и объект можно редактировать как JSON, выражения остаются JSX', async () => {
     const source = '<Card items={[1, { x: "old" }]} options={{ enabled: true }} dynamic={config.current} />';
     const draft = await createAttributeDraft(source, source);
@@ -166,6 +254,17 @@ test('массив и объект можно редактировать как 
         assert.ok(items && options);
         assert.deepEqual(JSON.parse(editorText(items)), [1, { x: 'old' }]);
         assert.deepEqual(JSON.parse(editorText(options)), { enabled: true });
+        const { diagnosticCount, forceLinting } = require('@codemirror/lint');
+        const { foldAll, foldedRanges } = require('@codemirror/language');
+        const view = EditorView.findFromDOM(items);
+        assert.ok(view.dom.querySelector('.cm-foldGutter'));
+        await React.act(async () => foldAll(view));
+        assert.ok(foldedRanges(view.state).size > 0);
+        await React.act(async () => {
+            changeEditor(items, '[2, {"x":}]');
+            forceLinting(view);
+        });
+        assert.ok(diagnosticCount(view.state) > 0);
         assert.ok(container.querySelector('[aria-label="Исходный текст: dynamic"]'));
         await React.act(async () => {
             changeEditor(items, '[2, {"x":"new"}]');
@@ -255,9 +354,9 @@ test('после добавления атрибута поиск очищает
         const add = () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Добавить');
         const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
         for (const [query, selector] of [
-            ['title', 'input[aria-label="Заголовок"]'],
-            ['tone', '[role="combobox"][aria-label="Тон"]'],
-            ['settings', '[contenteditable="true"][aria-label="JSON-значение: Настройки"]'],
+            ['title', 'input[aria-label="Заголовок (title)"]'],
+            ['tone', '[role="combobox"][aria-label="Тон (tone)"]'],
+            ['settings', '[contenteditable="true"][aria-label="JSON-значение: Настройки (settings)"]'],
             ['data-custom', '[contenteditable="true"][aria-label="JSX-значение: data-custom"]'],
         ]) {
             await React.act(async () => {
@@ -670,6 +769,33 @@ test('CSS attributes use one CSS editor and save formatted values in their origi
     }
 });
 
+test('CSS typing keeps the last opening-tag preview while the next preview is built', async () => {
+    const { flushSync } = require('react-dom');
+    const source = '<ResponsiveStyle S=".old{color:red}" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+        })));
+        const css = container.querySelector('[aria-label="CSS: S"]');
+        await React.act(async () => changeEditor(css, '.probe { color: black; }'));
+        const opening = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        assert.match(editorText(opening), /probe/);
+        React.act(() => {
+            flushSync(() => changeEditor(css, '.probe { color: black; background: url('));
+            assert.match(editorText(opening), /probe/);
+        });
+        await React.act(async () => {});
+        assert.match(editorText(opening), /background/);
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 test('MDX errors request confirmation before applying and returning to edit retains the attribute', async () => {
     const opening = '<Badge id="old" />';
     const source = '<div id="repeat" />\n\n' + opening;
@@ -967,6 +1093,94 @@ test('reopening a formatted ResponsiveStyle attribute keeps CSS block indentatio
             draft, onApply: async () => {}, onClose() {},
         })));
         assert.equal(editorText(container.querySelector('[aria-label="CSS: S"]')), '.probe {\n  color: black;\n}');
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('CodeMirror CSS inserts a line on Enter and Shift+Enter', async () => {
+    const source = '<ResponsiveStyle S=".probe { color: black; }" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+        })));
+        const field = container.querySelector('[aria-label="CSS: S"]');
+        const view = EditorView.findFromDOM(field);
+        view.dispatch({ selection: { anchor: '.probe {'.length } });
+        for (const shiftKey of [false, true]) {
+            const lines = view.state.doc.lines;
+            await React.act(async () => field.dispatchEvent(new window.KeyboardEvent('keydown', {
+                key: 'Enter', shiftKey, bubbles: true, cancelable: true,
+            })));
+            assert.ok(view.state.doc.lines > lines);
+        }
+    } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+test('invalid CSS is marked in its field and never applies through the form or the opening tag', async () => {
+    const { diagnosticCount, forceLinting } = require('@codemirror/lint');
+    const source = '<ResponsiveStyle S=".probe { color: black; }" />';
+    for (const editOpening of [false, true]) {
+        const draft = await createAttributeDraft(source, source);
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const applied = [];
+        const notifications = [];
+        try {
+            await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+                draft,
+                onApply: async (...parameters) => applied.push(parameters),
+                onClose() {},
+                controls: { notifyError: (message) => notifications.push(message) },
+            })));
+            const opening = container.querySelector('[aria-label="Открывающий тег компонента"]');
+            const editor = () => container.querySelector('[aria-label="CSS: S"]');
+            const apply = () => container.querySelector('button[aria-label="Применить атрибуты"]').click();
+            await React.act(async () => changeEditor(editOpening ? opening : editor(),
+                editOpening ? '<ResponsiveStyle S=".probe { color: black;" />' : '.probe { color: black;',
+            ));
+            await React.act(async () => apply());
+            assert.equal(applied.length, 0);
+            assert.equal(notifications.length, 1);
+            assert.match(notifications[0], /CSS.*S/);
+            const cssView = EditorView.findFromDOM(editor());
+            await React.act(async () => forceLinting(cssView));
+            assert.ok(diagnosticCount(cssView.state) > 0);
+
+            await React.act(async () => changeEditor(editor(), '.probe { color: blue; }'));
+            await React.act(async () => forceLinting(cssView));
+            assert.equal(diagnosticCount(cssView.state), 0);
+            await React.act(async () => apply());
+            assert.equal(applied.length, 1);
+            assert.match(applied[0][1], /color: blue/);
+        } finally {
+            await React.act(async () => root.unmount());
+            container.remove();
+        }
+    }
+});
+
+test('the opening tag editor leaves scrolling to the containing dialog', async () => {
+    const source = '<Card title="Simple tag" />';
+    const draft = await createAttributeDraft(source, source);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await React.act(async () => root.render(React.createElement(VisualAttributesEditor, {
+            draft, onApply: async () => {}, onClose() {},
+        })));
+        const opening = container.querySelector('[aria-label="Открывающий тег компонента"]');
+        assert.equal(getComputedStyle(opening).overflow, 'visible');
     } finally {
         await React.act(async () => root.unmount());
         container.remove();

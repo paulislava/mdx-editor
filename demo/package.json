@@ -1,0 +1,14 @@
+{
+  "name": "mdx-editor-demo",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@strapi/design-system": "2.0.0-rc.11",
+    "@strapi/icons": "2.0.0-rc.11"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
